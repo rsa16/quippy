@@ -14,14 +14,16 @@ Usage:
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, Callable
 
 from .geometry import BoxConstraints, Direction, LayoutError, Offset, Rect, Size
 from .paint import Fill
 from .reactive import (
     Effect,
+    _assert_ui_thread,
     build_scope,
     flush_effects,
     has_pending_effects,
@@ -132,6 +134,33 @@ def _append_error(primary: BaseException | None, error: BaseException) -> BaseEx
     return primary
 
 
+class _ErrorCollector:
+    """Run cleanup steps in order while preserving every failure."""
+
+    __slots__ = ("first",)
+
+    def __init__(self) -> None:
+        self.first: BaseException | None = None
+
+    def attempt(self, action: Callable[[], Any]) -> None:
+        try:
+            action()
+        except BaseException as error:
+            self.first = _append_error(self.first, error)
+
+    def raise_if_any(self) -> None:
+        if self.first is not None:
+            raise self.first
+
+
+def _cleanup_with_note(error: BaseException, cleanup: Callable[[], Any]) -> None:
+    try:
+        cleanup()
+    except BaseException as cleanup_error:
+        if hasattr(error, "add_note"):
+            error.add_note(f"teardown error: {cleanup_error!r}")
+
+
 def _style_measure_projection(style: Any) -> Any:
     if isinstance(style, Style):
         return style.measure_projection()
@@ -217,9 +246,14 @@ class Runtime:
         self._dispatch_dirty = False
         self._pending_mounts: list[_Node] = []
         self._semantics: SemanticsTree | None = None
+        self._frame_requested = False
+        self._frame_deadline: float | None = None
+        self._frame_callback: Any = None
+        self._last_frame_time: float | None = None
 
     def mount(self, widget: Widget) -> None:
         """Create the root widget tree and schedule its first layout and paint."""
+        _assert_ui_thread()
         if self.root is not None:
             raise RuntimeError("runtime already mounted")
 
@@ -235,32 +269,32 @@ class Runtime:
             target = self.root
             self.root = None
             self._pending_mounts.clear()
-
             if target is not None:
-                try:
-                    self._unmount_subtree(target)
-                except BaseException as cleanup_error:
-                    if hasattr(error, "add_note"):
-                        error.add_note(f"teardown error: {cleanup_error!r}")
-
+                _cleanup_with_note(error, lambda: self._unmount_subtree(target))
             self._semantics = None
             self._semantics_dirty = True
             raise
 
     def unmount(self) -> None:
         """Remove the mounted tree and dispose its effects and state."""
-        if self.root is None:
-            return
-
+        _assert_ui_thread()
         root = self.root
-        self.root = None
         self._pending_mounts.clear()
+        self._frame_requested = False
+        self._frame_deadline = None
+        self._frame_callback = None
+        self._last_frame_time = None
 
         try:
-            self._unmount_subtree(root)
+            if root is not None:
+                self._unmount_subtree(root)
         finally:
+            self.root = None
+            self._layout_dirty = False
+            self._paint_dirty = False
+            self._dispatch_dirty = False
+            self._semantics_dirty = False
             self._semantics = None
-            self._semantics_dirty = True
 
     def _dispose_subtree(self, node: _Node) -> None:
         if node.disposed:
@@ -275,35 +309,24 @@ class Runtime:
         state = node.state
         node.state = None
 
-        first_error: BaseException | None = None
+        collector = _ErrorCollector()
 
         for child in children:
-            try:
-                self._dispose_subtree(child)
-            except BaseException as error:
-                first_error = _append_error(first_error, error)
+            collector.attempt(lambda: self._dispose_subtree(child))
 
         if effect is not None:
-            try:
-                effect.dispose()
-            except BaseException as error:
-                first_error = _append_error(first_error, error)
+            collector.attempt(effect.dispose)
 
         if state is not None:
-            try:
-                state.dispose()
-            except BaseException as error:
-                first_error = _append_error(first_error, error)
+            collector.attempt(state.dispose)
 
-        if first_error is not None:
-            raise first_error
+        collector.raise_if_any()
 
     def _unmount_subtree(self, node: _Node) -> None:
         """Run unmount hooks from the leaves up, then detach and dispose the subtree."""
-        first_error: BaseException | None = None
+        collector = _ErrorCollector()
 
         def run_hooks(current: _Node) -> None:
-            nonlocal first_error
             if current.disposed:
                 return
 
@@ -311,21 +334,19 @@ class Runtime:
                 run_hooks(child)
 
             if isinstance(current.widget, Composite) and current.mounted:
-                try:
+                widget = current.widget
+
+                def run_unmount_hook() -> None:
                     with hook_scope():
-                        current.widget.on_unmount()
-                except BaseException as error:
-                    first_error = _append_error(first_error, error)
+                        widget.on_unmount()
+
+                collector.attempt(run_unmount_hook)
 
         run_hooks(node)
 
-        try:
-            self._dispose_subtree(node)
-        except BaseException as error:
-            first_error = _append_error(first_error, error)
+        collector.attempt(lambda: self._dispose_subtree(node))
 
-        if first_error is not None:
-            raise first_error
+        collector.raise_if_any()
 
     def _flush_mounts(self) -> None:
         if not self._pending_mounts:
@@ -379,15 +400,12 @@ class Runtime:
                         node._composed_once = True
 
                 node.composition_effect = Effect(run_composition)
+
             elif isinstance(widget, Layout):
                 for child_widget in widget.children:
                     node.children.append(self._instantiate(child_widget, node))
         except BaseException as error:
-            try:
-                self._dispose_subtree(node)
-            except BaseException as cleanup_error:
-                if hasattr(error, "add_note"):
-                    error.add_note(f"teardown error: {cleanup_error!r}")
+            _cleanup_with_note(error, lambda: self._dispose_subtree(node))
             raise
 
         return node
@@ -443,20 +461,19 @@ class Runtime:
                 node.children[index] = child
 
             if old_count > new_count:
-                first_error: BaseException | None = None
+                collector = _ErrorCollector()
+
                 for child in node.children[new_count:]:
-                    try:
-                        self._unmount_subtree(child)
-                    except BaseException as error:
-                        first_error = _append_error(first_error, error)
+                    collector.attempt(lambda: self._unmount_subtree(child))
+
                 del node.children[new_count:]
                 self._mark_layout(node)
 
-                if first_error is not None:
-                    raise first_error
+                collector.raise_if_any()
             elif new_count > old_count:
                 for child_widget in new_children[old_count:]:
                     node.children.append(self._instantiate(child_widget, node))
+
                 self._mark_layout(node)
 
             return node
@@ -500,6 +517,7 @@ class Runtime:
         self._dispatch_dirty = True
 
     def set_viewport(self, width: float, height: float) -> None:
+        _assert_ui_thread()
         size = Size(width, height)
         if size == self.viewport_size:
             return
@@ -530,24 +548,36 @@ class Runtime:
         )
         if isinstance(node.widget, Layout):
             size = node.widget.measure_policy(ctx)
+
             if not isinstance(size, Size):
                 raise LayoutError("Layout.measure_policy must return a Size")
+
             for child in node.children:
                 key = id(child)
+
                 if key not in ctx._measured:
                     raise LayoutError("Layout left a child unmeasured")
+
                 if key not in ctx._placed:
                     raise LayoutError("Layout left a child unplaced")
+
         else:
             assert isinstance(node.widget, Leaf)
             size = node.widget.measure(ctx)
+
             if not isinstance(size, Size):
                 raise LayoutError("Leaf.measure must return a Size")
 
         node.size = size
         return size
 
+    def invalidate_paint(self) -> None:
+        """Mark committed output paint-dirty without invalidating layout."""
+        _assert_ui_thread()
+        self._paint_dirty = True
+
     def layout(self) -> None:
+        _assert_ui_thread()
         if self.root is None:
             return
 
@@ -568,6 +598,7 @@ class Runtime:
 
     def paint(self) -> tuple[Any, ...]:
         """Create and save a display list for the current layout."""
+        _assert_ui_thread()
         self.counters.paint_passes += 1
         commands: list[Any] = []
         if self.root is not None:
@@ -599,16 +630,98 @@ class Runtime:
             )
             self._paint_node(child, child_origin, commands)
 
+    def _now(self) -> float:
+        monotonic = getattr(self.platform, "monotonic", None)
+
+        return float(monotonic()) if callable(monotonic) else 0.0
+
+    @staticmethod
+    def _validate_deadline(deadline: float) -> float:
+        if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
+            raise TypeError("frame deadline must be a number or None")
+        value = float(deadline)
+        if not math.isfinite(value):
+            raise ValueError("frame deadline must be finite")
+
+        return value
+
+    @property
+    def nearest_deadline(self) -> float | None:
+        _assert_ui_thread()
+        return self._frame_deadline
+
+    def request_frame(self) -> None:
+        """Request one on-demand frame on the next turn."""
+        _assert_ui_thread()
+        self._frame_requested = True
+
+    def schedule_frame(self, deadline: float | None) -> None:
+        """Schedule the next frame deadline on the backend monotonic clock."""
+        _assert_ui_thread()
+        self._frame_deadline = None if deadline is None else self._validate_deadline(deadline)
+
+    def set_frame_callback(self, callback: Any) -> None:
+        """Register at most one frame callback invoked before the reactive flush."""
+        _assert_ui_thread()
+        if callback is not None and not callable(callback):
+            raise TypeError("frame callback must be callable or None")
+        self._frame_callback = callback
+
     def frame_due(self) -> bool:
-        return self._layout_dirty or self._paint_dirty or has_pending_effects()
+        _assert_ui_thread()
+        if self._layout_dirty or self._paint_dirty or has_pending_effects():
+            return True
+        if self._frame_requested:
+            return True
+        if self._frame_deadline is not None and self._now() >= self._frame_deadline:
+            return True
+        return False
 
     def commit_boundary(self) -> None:
         """Apply queued signal changes at an event or callback boundary."""
+        _assert_ui_thread()
         flush_effects()
         self._flush_mounts()
 
         if self._semantics_dirty:
             self._rebuild_semantics()
+
+    def _advance_frame_clock(self) -> None:
+        now = self._now()
+        callback = self._frame_callback
+        if callback is not None:
+            last = self._last_frame_time
+            delta = 0.0 if last is None else max(0.0, now - last)
+            self._last_frame_time = now
+            next_deadline = callback(now, delta)
+            self._frame_deadline = (
+                None if next_deadline is None else self._validate_deadline(next_deadline)
+            )
+        elif self._frame_deadline is not None and now >= self._frame_deadline:
+            self._frame_deadline = None
+
+    def _paint_and_present(self) -> None:
+        if not self._paint_dirty:
+            return
+
+        display_list = self.paint()
+        if self.renderer.render(display_list) == RenderOutcome.SKIPPED:
+            self._paint_dirty = True
+            return
+
+        present_outcome = self.renderer.present()
+        self.counters.frames += 1
+        self.last_display_list = display_list
+        if present_outcome == PresentOutcome.PRESENTED:
+            self.counters.presents += 1
+            self._paint_dirty = False
+        elif present_outcome in (
+            PresentOutcome.REPAINT_REQUESTED,
+            PresentOutcome.SKIPPED,
+        ):
+            self._paint_dirty = True
+        else:
+            self._paint_dirty = False
 
     def run_frame(self) -> bool:
         """Lay out and paint if needed, and return whether a frame was rendered.
@@ -616,48 +729,41 @@ class Runtime:
         If the renderer skips or asks for another paint, keep the paint work
         pending so the next turn retries.
         """
+        _assert_ui_thread()
+        requested = self._frame_requested
+        self._frame_requested = False
+        self._advance_frame_clock()
+
         flush_effects()
         self._flush_mounts()
+        if requested and self.root is not None:
+            self._paint_dirty = True
 
         if not (self._layout_dirty or self._paint_dirty):
             if self._semantics_dirty:
                 self._rebuild_semantics()
-
             return False
 
         if self._layout_dirty:
             self.layout()
             self._layout_dirty = False
             self._paint_dirty = True
-
         if self._semantics_dirty:
             self._rebuild_semantics()
 
-        if self._paint_dirty:
-            display_list = self.paint()
-            outcome = self.renderer.render(display_list)
-            if outcome == RenderOutcome.SKIPPED:
-                self._paint_dirty = True
-                return True
-
-            present_outcome = self.renderer.present()
-            self.counters.frames += 1
-            self.last_display_list = display_list
-            if present_outcome == PresentOutcome.PRESENTED:
-                self.counters.presents += 1
-                self._paint_dirty = False
-            elif present_outcome in (
-                PresentOutcome.REPAINT_REQUESTED,
-                PresentOutcome.SKIPPED,
-            ):
-                self._paint_dirty = True
-            else:
-                self._paint_dirty = False
-
+        self._paint_and_present()
         return True
+
+    def release(self) -> None:
+        """Drop references to injected engines after teardown completes."""
+        _assert_ui_thread()
+        self.platform = None
+        self.renderer = None
+        self.text_measurer = None
 
     def node_snapshot(self) -> NodeSnapshot | None:
         """Return a read-only snapshot of the mounted tree, or None before mount."""
+        _assert_ui_thread()
         if self.root is None:
             return None
 
@@ -665,6 +771,7 @@ class Runtime:
 
     def semantics_snapshot(self) -> SemanticsTree | None:
         """Return a read-only snapshot of the semantics tree."""
+        _assert_ui_thread()
         if self.root is None:
             return None
 

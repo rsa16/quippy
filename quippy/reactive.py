@@ -106,6 +106,7 @@ class Signal(Generic[T]):
     """A value that queues its effects when it changes."""
 
     def __init__(self, value: T, *, equals: Callable[[T, T], bool] | None = None) -> None:
+        _assert_ui_thread()
         self._value = value
         self._equals = equals
         self._effects: dict[Effect | Computed[Any], None] = {}
@@ -142,6 +143,7 @@ class Computed(Generic[T]):
     """A lazy cached value derived from other reactive values."""
 
     def __init__(self, fn: Callable[[], T]) -> None:
+        _assert_ui_thread()
         self._fn = fn
         self._value: T | None = None
         self._dirty = True
@@ -193,6 +195,7 @@ class Computed(Generic[T]):
         _invalidate_subscribers(self._effects, seen)
 
     def dispose(self) -> None:
+        _assert_ui_thread()
         if self._disposed:
             return
 
@@ -208,6 +211,7 @@ class Effect:
     """A function that tracks the signals it reads and reruns when they change."""
 
     def __init__(self, fn: Callable[[], Any]) -> None:
+        _assert_ui_thread()
         self._fn = fn
         self._deps: set[Signal[Any] | Computed[Any]] = set()
         self._disposed = False
@@ -220,6 +224,7 @@ class Effect:
             raise
 
     def run(self) -> None:
+        _assert_ui_thread()
         if self._disposed:
             return
 
@@ -243,6 +248,7 @@ class Effect:
         _state.queue.append(self)
 
     def dispose(self) -> None:
+        _assert_ui_thread()
         if self._disposed:
             return
 
@@ -256,11 +262,13 @@ class Effect:
 
 
 def has_pending_effects() -> bool:
+    _assert_ui_thread()
     return bool(_state.queue)
 
 
 def untrack(fn: Callable[[], T]) -> T:
     """Run ``fn`` without subscribing the active observer to reads inside it."""
+    _assert_ui_thread()
     _active_observers.append(None)
     try:
         return fn()
@@ -271,6 +279,7 @@ def untrack(fn: Callable[[], T]) -> T:
 @contextmanager
 def batch() -> Generator[None]:
     """Defer effect flushing until the outermost batch exits."""
+    _assert_ui_thread()
     _state.batch_depth += 1
     body_error: BaseException | None = None
     try:
@@ -297,6 +306,7 @@ def _discard_queue() -> None:
 
 def flush_effects(*, max_runs: int = 1000) -> None:
     """Run queued effects until none remain. Discard the queue if one raises."""
+    _assert_ui_thread()
     if _state.flushing or _state.effect_depth > 0:
         raise RuntimeError("re-entrant effect flush")
 
@@ -319,12 +329,14 @@ def flush_effects(*, max_runs: int = 1000) -> None:
 
 def discard_effects() -> None:
     """Discard queued effects without running them, for example during teardown."""
+    _assert_ui_thread()
     _discard_queue()
 
 
 @contextmanager
 def build_scope() -> Generator[None]:
     """Block signal writes while widgets are being composed."""
+    _assert_ui_thread()
     _state.build_depth += 1
     try:
         yield
@@ -339,6 +351,7 @@ def hook_scope() -> Generator[None]:
     Hooks never run during a widget build, even when a rebuild is triggered by
     a composition effect.
     """
+    _assert_ui_thread()
     previous = _state.build_depth
     _state.build_depth = 0
 
@@ -351,6 +364,7 @@ def hook_scope() -> Generator[None]:
 @contextmanager
 def layout_scope() -> Generator[None]:
     """Mark the layout phase and block signal writes."""
+    _assert_ui_thread()
     previous = _state.phase
     _state.phase = "layout"
     try:
@@ -362,6 +376,7 @@ def layout_scope() -> Generator[None]:
 @contextmanager
 def paint_scope() -> Generator[None]:
     """Mark the paint phase and block signal reads and writes."""
+    _assert_ui_thread()
     previous = _state.phase
     _state.phase = "paint"
     try:

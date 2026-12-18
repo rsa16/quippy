@@ -13,13 +13,81 @@ Usage:
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable
+from dataclasses import dataclass
+from typing import Any, Callable, NoReturn
 
 from .geometry import Direction
-from .reactive import discard_effects
-from .runtime import Runtime
+from .reactive import _assert_ui_thread, discard_effects
+from .runtime import Runtime, _ErrorCollector
 from .style import Color
 from .widget import Widget
+
+
+def _event_field(event: Any, *names: str) -> Any:
+    """Read the first present field from a dict- or attribute-based event."""
+    if isinstance(event, dict):
+        for name in names:
+            if name in event:
+                return event[name]
+    else:
+        for name in names:
+            if hasattr(event, name):
+                return getattr(event, name)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class _SurfaceMetrics:
+    width: float
+    height: float
+    scale: float
+    physical_width: float
+    physical_height: float
+
+
+def _resolve_surface_metrics(
+    event: Any,
+    *,
+    default_logical: tuple[float, float],
+    default_scale: float,
+) -> _SurfaceMetrics:
+    """Normalize resize/scale event shapes into logical, scale, and physical values."""
+    width = _event_field(event, "width", "logical_width")
+    height = _event_field(event, "height", "logical_height")
+    logical_size = _event_field(event, "logical_size")
+    if width is None and logical_size is not None:
+        width = logical_size[0]
+    if height is None and logical_size is not None:
+        height = logical_size[1]
+    if width is None:
+        width = default_logical[0]
+    if height is None:
+        height = default_logical[1]
+
+    scale = _event_field(event, "scale")
+    if scale is None:
+        scale = default_scale
+    scale = float(scale)
+
+    physical_width = _event_field(event, "physical_width")
+    physical_height = _event_field(event, "physical_height")
+    physical_size = _event_field(event, "physical_size")
+    if physical_width is None and physical_size is not None:
+        physical_width = physical_size[0]
+    if physical_height is None and physical_size is not None:
+        physical_height = physical_size[1]
+    if physical_width is None:
+        physical_width = float(width) * scale
+    if physical_height is None:
+        physical_height = float(height) * scale
+
+    return _SurfaceMetrics(
+        width=float(width),
+        height=float(height),
+        scale=scale,
+        physical_width=float(physical_width),
+        physical_height=float(physical_height),
+    )
 
 
 class App:
@@ -66,6 +134,8 @@ class App:
         self._started = False
         self._shutdown_done = False
         self._runtime: Runtime | None = None
+        self._scheduled_deadline: float | None = None
+        self._last_scale: float | None = None
 
     @property
     def closing(self) -> bool:
@@ -78,12 +148,19 @@ class App:
             wake()
 
     def _start(self) -> None:
+        _assert_ui_thread()
         if self._started:
             raise RuntimeError("an App cannot be restarted")
         if self.platform is None or self.renderer is None:
             raise RuntimeError("platform and renderer backends must be configured")
 
         self._started = True
+        try:
+            self._start_backends()
+        except BaseException as exc:
+            self._raise_after_shutdown(exc)
+
+    def _start_backends(self) -> None:
         platform = self.platform
         renderer = self.renderer
         platform.create_window(
@@ -94,9 +171,12 @@ class App:
             min_size=self.min_size,
         )
         platform.show_window()
+
+        self._last_scale = float(platform.scale)
         width, height = platform.logical_size
         physical_width, physical_height = platform.physical_size
-        self._runtime = Runtime(
+
+        runtime = Runtime(
             platform=platform,
             renderer=renderer,
             text_measurer=self.text_measurer,
@@ -104,6 +184,8 @@ class App:
             viewport_width=width,
             viewport_height=height,
         )
+        self._runtime = runtime
+
         renderer.create(
             platform.surface_descriptor(),
             width_px=int(round(physical_width)),
@@ -112,7 +194,20 @@ class App:
             vsync=self.vsync,
             background=self.background,
         )
-        self._runtime.mount(self.root)
+        runtime.mount(self.root)
+
+    def _raise_after_shutdown(self, exc: BaseException) -> NoReturn:
+        teardown_error = self._shutdown_capturing_error()
+        if teardown_error is not None:
+            raise exc from teardown_error
+        raise exc
+
+    def _shutdown_capturing_error(self) -> BaseException | None:
+        try:
+            self._shutdown()
+        except BaseException as error:
+            return error
+        return None
 
     def _take_posted(self) -> list[tuple[Callable[..., Any], tuple[Any, ...]]]:
         with self._lock:
@@ -124,27 +219,135 @@ class App:
         with self._lock:
             return bool(self._posted)
 
-    def _drop_pending(self) -> None:
-        with self._lock:
-            self._posted = []
+    def _sync_deadline(self) -> None:
+        runtime = self._runtime
+        deadline = runtime.nearest_deadline if runtime is not None else None
+        if deadline == self._scheduled_deadline:
+            return
 
-        discard_effects()
-        if self.platform is not None and hasattr(self.platform, "poll_events"):
-            self.platform.poll_events()
+        platform = self.platform
+        schedule = getattr(platform, "schedule_deadline", None)
+        if callable(schedule):
+            schedule(deadline)
+        self._scheduled_deadline = deadline
+
+    def _configure_surface(self, metrics: _SurfaceMetrics) -> None:
+        self.renderer.resize(
+            width_px=int(round(metrics.physical_width)),
+            height_px=int(round(metrics.physical_height)),
+            scale=metrics.scale,
+        )
+
+    def _handle_resize(self, event: Any) -> None:
+        runtime = self._runtime
+        assert runtime is not None
+        platform = self.platform
+
+        metrics = _resolve_surface_metrics(
+            event,
+            default_logical=platform.logical_size,
+            default_scale=platform.scale,
+        )
+        old_size = runtime.viewport_size
+        runtime.set_viewport(metrics.width, metrics.height)
+        logical_changed = runtime.viewport_size != old_size
+        scale_changed = self._last_scale is None or metrics.scale != self._last_scale
+
+        self._configure_surface(metrics)
+        self._last_scale = metrics.scale
+        if scale_changed and not logical_changed:
+            runtime.invalidate_paint()
+
+    def _handle_scale(self, event: Any) -> None:
+        runtime = self._runtime
+        assert runtime is not None
+        platform = self.platform
+
+        metrics = _resolve_surface_metrics(
+            event,
+            default_logical=(runtime.viewport_size.width, runtime.viewport_size.height),
+            default_scale=platform.scale,
+        )
+        self._configure_surface(metrics)
+        runtime.invalidate_paint()
+        self._last_scale = metrics.scale
 
     def _dispatch_event(self, event: Any) -> None:
-        # Platform events may be callables, close signals, or objects exposing run().
+        # Platform events may be callables, close/resize/scale events, or objects exposing run().
         if callable(event):
             event()
-        elif isinstance(event, dict) and event.get("kind") == "close":
+            return
+
+        kind = _event_field(event, "kind")
+        if kind in ("close", "quit"):
             self.close()
-        elif hasattr(event, "kind") and getattr(event, "kind") == "close":
-            self.close()
-        elif hasattr(event, "run") and callable(event.run):
-            event.run()
+        elif kind == "resize":
+            self._handle_resize(event)
+        elif kind in ("scale", "scale_changed", "display_scale_changed"):
+            self._handle_scale(event)
+        else:
+            runner = getattr(event, "run", None)
+            if callable(runner):
+                runner()
+
+    def _dispatch_events(self, runtime: Runtime, events: tuple[Any, ...]) -> None:
+        for event in events:
+            if self._closing:
+                return
+            self._dispatch_event(event)
+            if self._closing:
+                return
+            runtime.commit_boundary()
+
+    def _run_posted(
+        self,
+        runtime: Runtime,
+        callbacks: list[tuple[Callable[..., Any], tuple[Any, ...]]],
+    ) -> None:
+        for callback, args in callbacks:
+            if self._closing:
+                return
+            callback(*args)
+            if self._closing:
+                return
+            runtime.commit_boundary()
+
+    def _wait_if_idle(self, runtime: Runtime) -> None:
+        self._sync_deadline()
+        has_next_work = (
+            self.platform.has_queued_events()
+            or self._has_posted()
+            or runtime.frame_due()
+            or self._closing
+        )
+        if not has_next_work:
+            self.platform.wait_for_event(runtime.nearest_deadline)
+
+    def _process_turn(self, runtime: Runtime) -> None:
+        events = self.platform.poll_events()
+        callbacks = self._take_posted()
+
+        self._dispatch_events(runtime, events)
+        if self._closing:
+            self._shutdown()
+            return
+
+        self._run_posted(runtime, callbacks)
+        if self._closing:
+            self._shutdown()
+            return
+
+        if runtime.frame_due():
+            runtime.run_frame()
+            if self._closing:
+                self._shutdown()
+                return
+
+        self._wait_if_idle(runtime)
 
     def _turn(self) -> None:
         """Handle events and callbacks, run effects and a frame, then wait if idle."""
+        _assert_ui_thread()
         if not self._started:
             self._start()
         if self._closing:
@@ -154,93 +357,74 @@ class App:
         runtime = self._runtime
         assert runtime is not None
         runtime.counters.turns += 1
-
         try:
-            events = self.platform.poll_events()
-            callbacks = self._take_posted()
-            for event in events:
-                if self._closing:
-                    break
-                self._dispatch_event(event)
-                if self._closing:
-                    break
-                runtime.commit_boundary()
-
-            if not self._closing:
-                for callback, args in callbacks:
-                    if self._closing:
-                        break
-                    callback(*args)
-                    if self._closing:
-                        break
-                    runtime.commit_boundary()
-
-            if self._closing:
-                self._drop_pending()
-                self._shutdown()
-                return
-
-            if runtime.frame_due():
-                runtime.run_frame()
-
-            next_work = (
-                self.platform.has_queued_events() or self._has_posted() or runtime.frame_due()
-            )
-            if not next_work and not self._closing:
-                deadline = getattr(self.platform, "nearest_deadline", None)
-                self.platform.wait_for_event(deadline)
+            self._process_turn(runtime)
         except BaseException as exc:
-            try:
-                self._shutdown()
-            except BaseException as teardown_error:
-                raise exc from teardown_error
-            raise
+            self._raise_after_shutdown(exc)
 
     def _shutdown(self) -> None:
         """Shut down the runtime, renderer, and platform in that order,
         keeping the first error.
         """
+        _assert_ui_thread()
         if self._shutdown_done:
             return
 
         self._shutdown_done = True
-        first_error: BaseException | None = None
-
-        def record(error: BaseException) -> None:
-            nonlocal first_error
-            if first_error is None:
-                first_error = error
-            elif hasattr(first_error, "add_note"):
-                first_error.add_note(f"additional teardown error: {error!r}")
+        with self._lock:
+            self._closing = True
+            self._posted.clear()
 
         runtime = self._runtime
-        try:
+        collector = _ErrorCollector()
+        collector.attempt(discard_effects)
+
+        if self._started:
             if runtime is not None:
-                runtime.unmount()
-        except BaseException as error:
-            record(error)
+                collector.attempt(runtime.unmount)
+            collector.attempt(discard_effects)
+            collector.attempt(self._sync_deadline)
 
-        try:
-            if self.renderer is not None:
-                self.renderer.close()
-        except BaseException as error:
-            record(error)
-        finally:
-            try:
-                if self.platform is not None:
-                    self.platform.destroy_window()
-            except BaseException as error:
-                record(error)
+            platform = self.platform
+            if platform is not None:
+                poll = getattr(platform, "poll_events", None)
+                if callable(poll):
+                    collector.attempt(poll)
 
-        if first_error is not None:
-            raise first_error
+            renderer = self.renderer
+            if renderer is not None:
+                collector.attempt(renderer.close)
+            if platform is not None:
+                collector.attempt(platform.destroy_window)
+
+        if runtime is not None:
+            collector.attempt(runtime.release)
+
+        self._drop_references()
+        collector.raise_if_any()
+
+    def _drop_references(self) -> None:
+        self._runtime = None
+        self.platform = None
+        self.renderer = None
+        self.text_measurer = None
+        self._scheduled_deadline = None
 
     def run(self) -> None:
+        _assert_ui_thread()
+        if self._started:
+            raise RuntimeError("an App cannot be restarted")
+        if self._closing:
+            self._shutdown()
+            return
+
         try:
             self._start()
             while not self._closing:
                 self._turn()
-        finally:
+        except BaseException as exc:
+            self._raise_after_shutdown(exc)
+        else:
             self._shutdown()
 
     def post(self, fn: Callable[..., Any], *args: Any) -> None:

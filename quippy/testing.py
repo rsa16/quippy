@@ -24,6 +24,59 @@ from .style import Color
 from .widget import Widget
 
 
+@dataclass(frozen=True, slots=True)
+class ResizeEvent:
+    """A decoded window resize carrying logical and physical sizes."""
+
+    width: float
+    height: float
+    physical_width: float
+    physical_height: float
+    scale: float = 1.0
+    kind: str = "resize"
+
+    @property
+    def logical_size(self) -> tuple[float, float]:
+        return (self.width, self.height)
+
+    @property
+    def physical_size(self) -> tuple[float, float]:
+        return (self.physical_width, self.physical_height)
+
+
+@dataclass(frozen=True, slots=True)
+class ScaleEvent:
+    """A decoded scale-only window change."""
+
+    scale: float
+    physical_width: float
+    physical_height: float
+    kind: str = "scale"
+
+    @property
+    def physical_size(self) -> tuple[float, float]:
+        return (self.physical_width, self.physical_height)
+
+
+@dataclass(frozen=True, slots=True)
+class CloseEvent:
+    """A decoded close/quit request."""
+
+    kind: str = "close"
+
+
+def _physical_extent(
+    width: float,
+    height: float,
+    scale: float,
+    physical_width: float | None,
+    physical_height: float | None,
+) -> tuple[float, float]:
+    resolved_width = float(physical_width) if physical_width is not None else width * scale
+    resolved_height = float(physical_height) if physical_height is not None else height * scale
+    return resolved_width, resolved_height
+
+
 class FakePlatformBackend:
     """A fake platform with a manual clock and recorded wake-ups."""
 
@@ -71,6 +124,75 @@ class FakePlatformBackend:
 
     def queue_event(self, event: Any) -> None:
         self._events.append(event)
+
+    def queue_close(self) -> None:
+        self.queue_event(CloseEvent())
+
+    def _set_surface(
+        self,
+        *,
+        logical_size: tuple[float, float] | None = None,
+        scale: float | None = None,
+        physical_width: float | None = None,
+        physical_height: float | None = None,
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        if logical_size is not None:
+            self.logical_size = (float(logical_size[0]), float(logical_size[1]))
+        if scale is not None:
+            self.scale = float(scale)
+        self.physical_size = _physical_extent(
+            self.logical_size[0],
+            self.logical_size[1],
+            self.scale,
+            physical_width,
+            physical_height,
+        )
+        return self.logical_size, self.physical_size
+
+    def resize(
+        self,
+        width: float,
+        height: float,
+        *,
+        scale: float | None = None,
+        physical_width: float | None = None,
+        physical_height: float | None = None,
+    ) -> ResizeEvent:
+        logical_size, physical_size = self._set_surface(
+            logical_size=(width, height),
+            scale=scale,
+            physical_width=physical_width,
+            physical_height=physical_height,
+        )
+        event = ResizeEvent(
+            width=logical_size[0],
+            height=logical_size[1],
+            physical_width=physical_size[0],
+            physical_height=physical_size[1],
+            scale=self.scale,
+        )
+        self.queue_event(event)
+        return event
+
+    def set_scale(
+        self,
+        scale: float,
+        *,
+        physical_width: float | None = None,
+        physical_height: float | None = None,
+    ) -> ScaleEvent:
+        self.scale = float(scale)
+        _, physical_size = self._set_surface(
+            physical_width=physical_width,
+            physical_height=physical_height,
+        )
+        event = ScaleEvent(
+            scale=self.scale,
+            physical_width=physical_size[0],
+            physical_height=physical_size[1],
+        )
+        self.queue_event(event)
+        return event
 
     def poll_events(self) -> tuple[Any, ...]:
         events = tuple(self._events)
@@ -217,6 +339,44 @@ class HarnessCounters:
     measure_calls: int = 0
 
 
+def _resolve_harness_app(
+    app_or_root: App | Widget | None,
+    root: Widget | None,
+    app_options: dict[str, Any],
+) -> App:
+    if isinstance(app_or_root, App):
+        if root is not None:
+            raise TypeError("pass either an App or a root Widget, not both")
+        return app_or_root
+
+    if app_or_root is not None and root is not None:
+        raise TypeError("pass either a root Widget positionally or by keyword")
+    resolved_root = app_or_root if app_or_root is not None else root
+    if resolved_root is None:
+        raise TypeError("TestHarness requires an App or root Widget")
+    return App(resolved_root, **app_options)
+
+
+def _install_harness_backends(
+    app: App,
+    platform: FakePlatformBackend | None,
+    renderer: RecordingRendererBackend | None,
+    text_measurer: Any,
+) -> None:
+    if platform is not None:
+        app.platform = platform
+    elif app.platform is None:
+        app.platform = FakePlatformBackend()
+
+    if renderer is not None:
+        app.renderer = renderer
+    elif app.renderer is None:
+        app.renderer = RecordingRendererBackend()
+
+    if text_measurer is not None:
+        app.text_measurer = text_measurer
+
+
 class TestHarness:
     """Runs an App one turn at a time with fake backends.
 
@@ -234,43 +394,19 @@ class TestHarness:
         text_measurer: Any = None,
         **app_options: Any,
     ) -> None:
-        if isinstance(app_or_root, App):
-            if root is not None:
-                raise TypeError("pass either an App or a root Widget, not both")
-
-            app = app_or_root
-        else:
-            if app_or_root is not None and root is not None:
-                raise TypeError("pass either a root Widget positionally or by keyword")
-
-            resolved_root = app_or_root if app_or_root is not None else root
-            if resolved_root is None:
-                raise TypeError("TestHarness requires an App or root Widget")
-
-            app = App(resolved_root, **app_options)
-
-        if platform is not None:
-            app.platform = platform
-        elif app.platform is None:
-            app.platform = FakePlatformBackend()
-
-        if renderer is not None:
-            app.renderer = renderer
-        elif app.renderer is None:
-            app.renderer = RecordingRendererBackend()
-
-        if text_measurer is not None:
-            app.text_measurer = text_measurer
+        app = _resolve_harness_app(app_or_root, root, app_options)
+        _install_harness_backends(app, platform, renderer, text_measurer)
 
         self.app = app
         self.platform: FakePlatformBackend = app.platform
         self.renderer: RecordingRendererBackend = app.renderer
         self.text_measurer = app.text_measurer
         app._start()
+        self._runtime = app._runtime
 
     @property
     def counters(self) -> HarnessCounters:
-        source = self.app._runtime.counters
+        source = self._runtime.counters
         return HarnessCounters(
             turns=source.turns,
             frames=source.frames,
@@ -284,7 +420,7 @@ class TestHarness:
 
     @property
     def node_tree(self) -> NodeSnapshot | None:
-        return self.app._runtime.node_snapshot()
+        return self._runtime.node_snapshot()
 
     @property
     def committed_tree(self) -> NodeSnapshot | None:
@@ -292,15 +428,37 @@ class TestHarness:
 
     @property
     def semantics_tree(self) -> SemanticsTree | None:
-        return self.app._runtime.semantics_snapshot()
+        return self._runtime.semantics_snapshot()
 
     @property
     def current_display_list(self) -> tuple[Any, ...]:
-        return self.app._runtime.current_display_list
+        return self._runtime.current_display_list
 
     @property
     def last_display_list(self) -> tuple[Any, ...] | None:
-        return self.app._runtime.last_display_list
+        return self._runtime.last_display_list
+
+    @property
+    def nearest_deadline(self) -> float | None:
+        return self.platform.nearest_deadline
+
+    @property
+    def frame_deadline(self) -> float | None:
+        return self._runtime.nearest_deadline
+
+    @property
+    def deadline_requests(self) -> tuple[float | None, ...]:
+        return tuple(self.platform.deadline_requests)
+
+    @property
+    def frame_due(self) -> bool:
+        return self._runtime.frame_due()
+
+    def set_time(self, seconds: float) -> None:
+        self.platform.set(seconds)
+
+    def advance(self, seconds: float) -> None:
+        self.platform.advance(seconds)
 
     def turn(self) -> None:
         """Process one event, effect, and frame turn without waiting for input."""
@@ -308,6 +466,92 @@ class TestHarness:
 
     def queue_event(self, event: Any) -> None:
         self.platform.queue_event(event)
+
+    def queue_close(self) -> None:
+        self.platform.queue_close()
+
+    def resize(
+        self,
+        width: float,
+        height: float,
+        *,
+        scale: float | None = None,
+        physical_width: float | None = None,
+        physical_height: float | None = None,
+    ) -> ResizeEvent:
+        return self.platform.resize(
+            width,
+            height,
+            scale=scale,
+            physical_width=physical_width,
+            physical_height=physical_height,
+        )
+
+    def set_scale(
+        self,
+        scale: float,
+        *,
+        physical_width: float | None = None,
+        physical_height: float | None = None,
+    ) -> ScaleEvent:
+        return self.platform.set_scale(
+            scale,
+            physical_width=physical_width,
+            physical_height=physical_height,
+        )
+
+    def queue_resize(
+        self,
+        width: float,
+        height: float,
+        *,
+        scale: float | None = None,
+        physical_width: float | None = None,
+        physical_height: float | None = None,
+    ) -> ResizeEvent:
+        return self.resize(
+            width,
+            height,
+            scale=scale,
+            physical_width=physical_width,
+            physical_height=physical_height,
+        )
+
+    def queue_scale(
+        self,
+        value: float,
+        *,
+        physical_width: float | None = None,
+        physical_height: float | None = None,
+    ) -> ScaleEvent:
+        return self.set_scale(
+            value,
+            physical_width=physical_width,
+            physical_height=physical_height,
+        )
+
+    def scale(
+        self,
+        value: float,
+        *,
+        physical_width: float | None = None,
+        physical_height: float | None = None,
+    ) -> ScaleEvent:
+        return self.set_scale(
+            value,
+            physical_width=physical_width,
+            physical_height=physical_height,
+        )
+
+    def request_frame(self) -> None:
+        self._runtime.request_frame()
+
+    def schedule_frame(self, deadline: float | None) -> None:
+        self._runtime.schedule_frame(deadline)
+        self.app._sync_deadline()
+
+    def set_frame_callback(self, callback: Callable[[float, float], float | None] | None) -> None:
+        self._runtime.set_frame_callback(callback)
 
     def post(self, fn: Callable[..., Any], *args: Any) -> None:
         self.app.post(fn, *args)
