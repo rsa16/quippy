@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quippy-gui"
+version = "0.1.0"
+description = "A Python-first retained declarative GUI framework"
+requires-python = ">=3.12"
+dependencies = [
+    "PySDL3==0.9.12b1",
+]
+
+[tool.setuptools.packages.find]
+include = ["quippy*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "harness: deterministic headless tests driven through quippy.testing",
+]
