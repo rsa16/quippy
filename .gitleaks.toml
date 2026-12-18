@@ -1,0 +1,5 @@
+[extend]
+useDefault = true
+
+# Record reviewed false positives under [[rules]] allowlists or a baseline
+# file with a reason. Do not add blanket ignore patterns.

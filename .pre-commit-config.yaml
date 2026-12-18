@@ -1,0 +1,26 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-format
+        name: ruff format (staged Python)
+        entry: uv run ruff format
+        language: system
+        types: [python]
+      - id: ruff-check
+        name: ruff check (staged Python)
+        entry: uv run ruff check
+        language: system
+        types: [python]
+      - id: mypy
+        name: mypy (staged Python)
+        entry: uv run mypy
+        language: system
+        types: [python]
+        files: ^(quippy|tests)/.*\.py$
+      - id: pre-push-check
+        name: make check (pre-push)
+        entry: make check
+        language: system
+        stages: [pre-push]
+        always_run: true
+        pass_filenames: false

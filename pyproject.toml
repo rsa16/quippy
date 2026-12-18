@@ -11,6 +11,15 @@ dependencies = [
     "PySDL3==0.9.12b1",
 ]
 
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pip-audit>=2.7",
+    "pre-commit>=3.5",
+    "pytest>=8",
+    "ruff>=0.9",
+]
+
 [tool.setuptools.packages.find]
 include = ["quippy*"]
 
@@ -20,3 +29,37 @@ pythonpath = ["."]
 markers = [
     "harness: deterministic headless tests driven through quippy.testing",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".scratch"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+files = ["quippy", "tests"]
+python_version = "3.12"
+
+# Baseline for pre-existing typing errors. Remove an override once the
+# module is clean so type checking is not permanently weakened.
+[[tool.mypy.overrides]]
+module = ["quippy.geometry"]
+disable_error_code = ["attr-defined"]
+
+[[tool.mypy.overrides]]
+module = ["quippy.widget"]
+disable_error_code = ["attr-defined", "arg-type"]
+
+[[tool.mypy.overrides]]
+module = ["quippy.style"]
+disable_error_code = ["arg-type"]
+
+[[tool.mypy.overrides]]
+module = ["quippy.runtime"]
+disable_error_code = ["arg-type"]
+
+[[tool.mypy.overrides]]
+module = ["quippy.testing"]
+disable_error_code = ["union-attr"]
