@@ -333,6 +333,22 @@ def build_scope() -> Generator[None]:
 
 
 @contextmanager
+def hook_scope() -> Generator[None]:
+    """Let lifecycle hooks write signals and queue effects.
+
+    Hooks never run during a widget build, even when a rebuild is triggered by
+    a composition effect.
+    """
+    previous = _state.build_depth
+    _state.build_depth = 0
+
+    try:
+        yield
+    finally:
+        _state.build_depth = previous
+
+
+@contextmanager
 def layout_scope() -> Generator[None]:
     """Mark the layout phase and block signal writes."""
     previous = _state.phase

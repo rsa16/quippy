@@ -33,6 +33,7 @@ from .reactive import (
     has_pending_effects,
     untrack,
 )
+from .semantics import Semantics, SemanticsNode, SemanticsRole, SemanticsTree
 from .style import Border, Color, Shadow, Style, SurfaceStyle
 from .widget import Box, Composite, Layout, Leaf, State, Widget
 
@@ -58,6 +59,10 @@ __all__ = [
     "MainAxisSize",
     "Offset",
     "Rect",
+    "Semantics",
+    "SemanticsNode",
+    "SemanticsRole",
+    "SemanticsTree",
     "Shadow",
     "Signal",
     "Size",

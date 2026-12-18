@@ -21,6 +21,10 @@ from .geometry import Offset, _finite, _non_negative
 class Style:
     """Base class for immutable style values."""
 
+    def measure_projection(self) -> object:
+        """Return the style fields that affect measurement."""
+        return None
+
 
 @dataclass(frozen=True, slots=True)
 class Color:

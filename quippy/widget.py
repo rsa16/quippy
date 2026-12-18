@@ -16,11 +16,12 @@ Usage:
 from __future__ import annotations
 
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Callable, Iterator
 
 from .geometry import Alignment, BoxConstraints, LayoutError, Offset, Size, _finite
-from .reactive import Effect
+from .reactive import Effect, Signal
+from .semantics import Semantics
 from .style import Style, SurfaceStyle
 
 
@@ -56,11 +57,26 @@ class Widget:
     behaviors: tuple[object, ...] = ()
     style: Style | None = None
     hit_slop: float = 0.0
+    semantics: Semantics | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "modifiers", tuple(self.modifiers))
         object.__setattr__(self, "behaviors", tuple(self.behaviors))
         object.__setattr__(self, "hit_slop", _finite(self.hit_slop, "hit_slop"))
+
+        if self.semantics is not None and not isinstance(self.semantics, Semantics):
+            raise TypeError("semantics must be a Semantics or None")
+
+        if not isinstance(self, Composite):
+            for item in fields(self):
+                if isinstance(getattr(self, item.name), Signal):
+                    raise TypeError(
+                        f"{type(self).__name__}.{item.name} must be a plain value, not a Signal"
+                    )
+
+    def _derived_semantics(self) -> Semantics | None:
+        """Let simple widgets such as Text derive semantics from their content."""
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +112,18 @@ class Composite(Widget):
 
     def compose(self, state: State) -> Iterator[Widget]:
         yield self.build(state)
+
+    def on_mount(self) -> None:
+        """Run once when the subtree is attached, before its first layout."""
+
+    def on_update(self, prev: Composite) -> None:
+        """Run before rebuilding when a new spec of the same type replaces this node."""
+
+    def on_unmount(self) -> None:
+        """Run once when the widget is removed or the app shuts down.
+
+        Child hooks run before this one, while the widget is still attached.
+        """
 
 
 class MeasureContext:
@@ -174,23 +202,28 @@ class Box(Layout):
         behaviors: tuple[object, ...] = (),
         style: SurfaceStyle | None = None,
         hit_slop: float = 0.0,
+        semantics: Semantics | None = None,
     ) -> None:
         if not isinstance(alignment, Alignment):
             raise TypeError("alignment must be an Alignment")
         if style is not None and not isinstance(style, SurfaceStyle):
             raise TypeError("Box style must be SurfaceStyle or None")
+
         for child in children:
             if not isinstance(child, Widget):
                 raise TypeError("Box children must be Widget instances")
 
         concrete_style = SurfaceStyle() if style is None else style
-        hit_slop = _finite(hit_slop, "hit_slop")
-        object.__setattr__(self, "modifiers", tuple(modifiers))
-        object.__setattr__(self, "behaviors", tuple(behaviors))
+
+        object.__setattr__(self, "modifiers", modifiers)
+        object.__setattr__(self, "behaviors", behaviors)
         object.__setattr__(self, "style", concrete_style)
         object.__setattr__(self, "hit_slop", hit_slop)
+        object.__setattr__(self, "semantics", semantics)
         object.__setattr__(self, "children", tuple(children))
         object.__setattr__(self, "alignment", alignment)
+
+        Widget.__post_init__(self)
 
     def _with_children(self, children: tuple[Widget, ...]) -> Box:
         return Box(
@@ -200,6 +233,7 @@ class Box(Layout):
             behaviors=self.behaviors,
             style=self.style,
             hit_slop=self.hit_slop,
+            semantics=self.semantics,
         )
 
     def __enter__(self) -> Box:

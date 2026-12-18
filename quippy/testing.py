@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from .app import App
 from .runtime import NodeSnapshot, PresentOutcome, RenderOutcome
+from .semantics import SemanticsTree
 from .style import Color
 from .widget import Widget
 
@@ -288,6 +289,10 @@ class TestHarness:
     @property
     def committed_tree(self) -> NodeSnapshot | None:
         return self.node_tree
+
+    @property
+    def semantics_tree(self) -> SemanticsTree | None:
+        return self.app._runtime.semantics_snapshot()
 
     @property
     def current_display_list(self) -> tuple[Any, ...]:
