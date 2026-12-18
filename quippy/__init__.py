@@ -24,7 +24,15 @@ from .geometry import (
     Size,
 )
 from .paint import Fill
-from .reactive import Effect, Signal
+from .reactive import (
+    Computed,
+    Effect,
+    Signal,
+    batch,
+    flush_effects,
+    has_pending_effects,
+    untrack,
+)
 from .style import Border, Color, Shadow, Style, SurfaceStyle
 from .widget import Box, Composite, Layout, Leaf, State, Widget
 
@@ -36,6 +44,7 @@ __all__ = [
     "BoxConstraints",
     "Color",
     "Composite",
+    "Computed",
     "CrossAxisAlignment",
     "Direction",
     "EdgeInsets",
@@ -56,6 +65,10 @@ __all__ = [
     "Style",
     "SurfaceStyle",
     "Widget",
+    "batch",
+    "flush_effects",
+    "has_pending_effects",
+    "untrack",
 ]
 
 __version__ = "0.1.0"
