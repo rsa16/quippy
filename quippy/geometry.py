@@ -102,13 +102,9 @@ class BoxConstraints:
     def __post_init__(self) -> None:
         min_width = _non_negative(self.min_width, "min_width")
         min_height = _non_negative(self.min_height, "min_height")
-        if isinstance(self.max_width, bool) or not isinstance(
-            self.max_width, (int, float)
-        ):
+        if isinstance(self.max_width, bool) or not isinstance(self.max_width, (int, float)):
             raise TypeError("max_width must be a number")
-        if isinstance(self.max_height, bool) or not isinstance(
-            self.max_height, (int, float)
-        ):
+        if isinstance(self.max_height, bool) or not isinstance(self.max_height, (int, float)):
             raise TypeError("max_height must be a number")
 
         max_width = float(self.max_width)
@@ -138,9 +134,7 @@ class BoxConstraints:
         return cls(0.0, _non_negative(width, "width"), 0.0, _non_negative(height, "height"))
 
     @classmethod
-    def expand(
-        cls, width: float = math.inf, height: float = math.inf
-    ) -> BoxConstraints:
+    def expand(cls, width: float = math.inf, height: float = math.inf) -> BoxConstraints:
         """Allow any size, or limit expansion to the given width and height."""
         return cls(0.0, width, 0.0, height)
 

@@ -330,9 +330,7 @@ class Runtime:
             return
 
         self.counters.layout_passes += 1
-        constraints = BoxConstraints.tight(
-            self.viewport_size.width, self.viewport_size.height
-        )
+        constraints = BoxConstraints.tight(self.viewport_size.width, self.viewport_size.height)
         self.root.offset = Offset()
         with layout_scope():
             self._measure_node(self.root, constraints)

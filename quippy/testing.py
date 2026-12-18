@@ -184,9 +184,7 @@ class RecordingRendererBackend:
         self.lifecycle.append("create")
 
     def resize(self, *, width_px: int, height_px: int, scale: float) -> None:
-        self.resize_args.append(
-            {"width_px": width_px, "height_px": height_px, "scale": scale}
-        )
+        self.resize_args.append({"width_px": width_px, "height_px": height_px, "scale": scale})
         self.lifecycle.append("resize")
 
     def render(self, display_list: tuple[Any, ...]) -> RenderOutcome:

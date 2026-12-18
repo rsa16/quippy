@@ -184,9 +184,7 @@ class App:
                 runtime.run_frame()
 
             next_work = (
-                self.platform.has_queued_events()
-                or self._has_posted()
-                or runtime.frame_due()
+                self.platform.has_queued_events() or self._has_posted() or runtime.frame_due()
             )
             if not next_work and not self._closing:
                 deadline = getattr(self.platform, "nearest_deadline", None)

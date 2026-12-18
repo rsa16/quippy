@@ -218,11 +218,7 @@ def test_same_type_composite_prop_change_recomposes():
         label: str = "a"
 
         def compose(self, state):
-            color = (
-                Color(1.0, 0.0, 0.0, 1.0)
-                if self.label == "a"
-                else Color(0.0, 1.0, 0.0, 1.0)
-            )
+            color = Color(1.0, 0.0, 0.0, 1.0) if self.label == "a" else Color(0.0, 1.0, 0.0, 1.0)
             yield Box(style=SurfaceStyle(fill=color))
 
     class Parent(Composite):
@@ -276,9 +272,7 @@ def test_shutdown_destroys_window_even_if_renderer_close_fails():
             super().close()
             raise RuntimeError("close failed")
 
-    harness = TestHarness(
-        App(_root_widget([]), renderer=FailingCloseRenderer())
-    )
+    harness = TestHarness(App(_root_widget([]), renderer=FailingCloseRenderer()))
     harness.turn()
 
     with pytest.raises(RuntimeError, match="close failed"):
