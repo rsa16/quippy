@@ -36,30 +36,22 @@ target-version = "py312"
 extend-exclude = [".scratch"]
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "SIM", "RUF", "D"]
+ignore = ["D102", "D105", "D107"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D101", "D102", "D103", "D104", "D105", "D107"]
 
 [tool.mypy]
 files = ["quippy", "tests"]
 python_version = "3.12"
-
-# Baseline for pre-existing typing errors. Remove an override once the
-# module is clean so type checking is not permanently weakened.
-[[tool.mypy.overrides]]
-module = ["quippy.geometry"]
-disable_error_code = ["attr-defined"]
+warn_unused_ignores = true
+warn_redundant_casts = true
 
 [[tool.mypy.overrides]]
-module = ["quippy.widget"]
-disable_error_code = ["attr-defined", "arg-type"]
-
-[[tool.mypy.overrides]]
-module = ["quippy.style"]
-disable_error_code = ["arg-type"]
-
-[[tool.mypy.overrides]]
-module = ["quippy.runtime"]
-disable_error_code = ["arg-type"]
-
-[[tool.mypy.overrides]]
-module = ["quippy.testing"]
-disable_error_code = ["union-attr"]
+module = ["quippy", "quippy.*"]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
