@@ -14,30 +14,24 @@ Usage:
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from functools import partial
 from typing import Any
 
-from ._errors import ErrorCollector
 from ._layout import LayoutPass
-from ._reconcile import DirtyEffects, classify_widget_change
+from ._reconcile import DirtyEffects, Node, Reconciler
 from ._threading import require_ui_thread
 from .geometry import BoxConstraints, Direction, Offset, Rect, Size
 from .paint import Fill
 from .reactive import (
-    Effect,
-    build_scope,
     flush_effects,
     has_pending_effects,
-    hook_scope,
     layout_scope,
     paint_scope,
 )
 from .semantics import SemanticsNode, SemanticsTree
 from .style import SurfaceStyle
-from .widget import Box, Composite, Layout, Leaf, State, Widget, consume_composition
+from .widget import Box, Composite, Layout, Widget
 
 
 class RenderOutcome(Enum):
@@ -84,43 +78,6 @@ class MutableCounters:
     measure_calls: int = 0
 
 
-class _Node:
-    __slots__ = (
-        "_composed_once",
-        "children",
-        "composition_effect",
-        "constraints",
-        "disposed",
-        "mounted",
-        "offset",
-        "parent",
-        "size",
-        "state",
-        "widget",
-    )
-
-    def __init__(self, widget: Widget, parent: _Node | None) -> None:
-        self.widget = widget
-        self.parent = parent
-        self.children: list[_Node] = []
-        self.state: State | None = None
-        self.composition_effect: Effect | None = None
-        self.size = Size()
-        self.offset = Offset()
-        self.constraints = BoxConstraints()
-        self._composed_once = False
-        self.mounted = False
-        self.disposed = False
-
-
-def _cleanup_with_note(error: BaseException, cleanup: Callable[[], Any]) -> None:
-    try:
-        cleanup()
-    except BaseException as cleanup_error:
-        if hasattr(error, "add_note"):
-            error.add_note(f"teardown error: {cleanup_error!r}")
-
-
 class Runtime:
     """Manages a mounted widget tree and handles updates, layout, and paint."""
 
@@ -139,7 +96,7 @@ class Runtime:
         self.text_measurer = text_measurer
         self.direction = direction
         self.viewport_size = Size(viewport_width, viewport_height)
-        self.root: _Node | None = None
+        self._reconciler = Reconciler(on_dirty=self._apply_effects, on_build=self._record_build)
         self.counters = MutableCounters()
         self.build_log: list[str] = []
         self.current_display_list: tuple[Any, ...] = ()
@@ -148,12 +105,16 @@ class Runtime:
         self._paint_dirty = False
         self._semantics_dirty = True
         self._dispatch_dirty = False
-        self._pending_mounts: list[_Node] = []
         self._semantics: SemanticsTree | None = None
         self._frame_requested = False
         self._frame_deadline: float | None = None
         self._frame_callback: Any = None
         self._last_frame_time: float | None = None
+
+    @property
+    def root(self) -> Node | None:
+        """The retained root node, or None before mount."""
+        return self._reconciler.root
 
     def mount(self, widget: Widget) -> None:
         """Create the root widget tree and schedule its first layout and paint."""
@@ -164,17 +125,11 @@ class Runtime:
         self._semantics_dirty = True
 
         try:
-            root = self._instantiate(widget, None)
-            self.root = root
-            self._flush_mounts()
+            root = self._reconciler.mount(widget)
             self._mark_layout(root)
             self._rebuild_semantics()
         except BaseException as error:
-            target = self.root
-            self.root = None
-            self._pending_mounts.clear()
-            if target is not None:
-                _cleanup_with_note(error, lambda: self._unmount_subtree(target))
+            self._reconciler.abort_mount(error)
             self._semantics = None
             self._semantics_dirty = True
             raise
@@ -182,240 +137,55 @@ class Runtime:
     def unmount(self) -> None:
         """Remove the mounted tree and dispose its effects and state."""
         require_ui_thread()
-        root = self.root
-        self._pending_mounts.clear()
         self._frame_requested = False
         self._frame_deadline = None
         self._frame_callback = None
         self._last_frame_time = None
 
         try:
-            if root is not None:
-                self._unmount_subtree(root)
+            self._reconciler.unmount()
         finally:
-            self.root = None
             self._layout_dirty = False
             self._paint_dirty = False
             self._dispatch_dirty = False
             self._semantics_dirty = False
             self._semantics = None
 
-    def _dispose_subtree(self, node: _Node) -> None:
-        if node.disposed:
-            return
+    def _record_build(self, composite: Composite, rebuilt: bool) -> None:
+        name = type(composite).__name__
+        if rebuilt:
+            self.counters.rebuilds += 1
+            self.build_log.append(f"{name}:rebuild")
+        else:
+            self.counters.builds += 1
+            self.build_log.append(f"{name}:build")
 
-        node.disposed = True
-        children = tuple(node.children)
-        node.children.clear()
-        node.parent = None
-        effect = node.composition_effect
-        node.composition_effect = None
-        state = node.state
-        node.state = None
-
-        collector = ErrorCollector()
-
-        for child in children:
-            collector.attempt(partial(self._dispose_subtree, child))
-
-        if effect is not None:
-            collector.attempt(effect.dispose)
-
-        if state is not None:
-            collector.attempt(state.dispose)
-
-        collector.raise_if_any()
-
-    def _unmount_subtree(self, node: _Node) -> None:
-        """Run unmount hooks from the leaves up, then detach and dispose the subtree."""
-        collector = ErrorCollector()
-
-        def run_hooks(current: _Node) -> None:
-            if current.disposed:
-                return
-
-            for child in tuple(current.children):
-                run_hooks(child)
-
-            if isinstance(current.widget, Composite) and current.mounted:
-                widget = current.widget
-
-                def run_unmount_hook() -> None:
-                    with hook_scope():
-                        widget.on_unmount()
-
-                collector.attempt(run_unmount_hook)
-
-        run_hooks(node)
-
-        collector.attempt(lambda: self._dispose_subtree(node))
-
-        collector.raise_if_any()
-
-    def _flush_mounts(self) -> None:
-        if not self._pending_mounts:
-            return
-
-        pending = self._pending_mounts
-        self._pending_mounts = []
-
-        for node in pending:
-            if node.disposed or node.mounted:
-                continue
-
-            if isinstance(node.widget, Composite):
-                node.mounted = True
-                with hook_scope():
-                    node.widget.on_mount()
-
-    def _instantiate(self, widget: Widget, parent: _Node | None) -> _Node:
-        if not isinstance(widget, Widget):
-            raise TypeError("widget tree nodes must be Widget instances")
-
-        node = _Node(widget, parent)
-
-        try:
-            if isinstance(widget, Composite):
-                self._pending_mounts.append(node)
-                state = widget.create_state()
-                if not isinstance(state, State):
-                    raise TypeError("Composite.create_state() must return a State")
-
-                node.state = state
-
-                def run_composition() -> None:
-                    first = not node._composed_once
-
-                    with build_scope():
-                        current = node.widget
-                        assert isinstance(current, Composite)
-                        new_root = consume_composition(current, state)
-
-                        if first:
-                            child = self._instantiate(new_root, node)
-                            node.children.append(child)
-                            self.counters.builds += 1
-                            self.build_log.append(f"{type(node.widget).__name__}:build")
-                        else:
-                            old_child = node.children[0]
-                            new_child = self._reconcile(old_child, new_root)
-                            node.children[0] = new_child
-                            self.counters.rebuilds += 1
-                            self.build_log.append(f"{type(node.widget).__name__}:rebuild")
-
-                        node._composed_once = True
-
-                node.composition_effect = Effect(run_composition)
-
-            elif isinstance(widget, Layout):
-                for child_widget in widget.children:
-                    node.children.append(self._instantiate(child_widget, node))
-        except BaseException as error:
-            _cleanup_with_note(error, lambda: self._dispose_subtree(node))
-            raise
-
-        return node
-
-    def _reconcile(self, node: _Node, new_widget: Widget) -> _Node:
-        old_widget = node.widget
-        if type(old_widget) is not type(new_widget):
-            parent = node.parent
-            self._unmount_subtree(node)
-            replacement = self._instantiate(new_widget, parent)
-            self._mark_layout(replacement)
-            return replacement
-
-        if old_widget is new_widget:
-            return node
-
-        if isinstance(new_widget, Composite):
-            assert isinstance(old_widget, Composite)
-            change = classify_widget_change(old_widget, new_widget)
-
-            if not change.props_changed and not change.effects:
-                return node
-
-            node.widget = new_widget
-
-            if change.props_changed:
-                with hook_scope():
-                    new_widget.on_update(old_widget)
-
-            self._apply_effects(node, change.effects)
-
-            if change.props_changed:
-                assert node.composition_effect is not None
-                node.composition_effect.run()
-
-            return node
-
-        if isinstance(new_widget, Layout):
-            assert isinstance(old_widget, Layout)
-            change = classify_widget_change(old_widget, new_widget)
-            node.widget = new_widget
-            self._apply_effects(node, change.effects)
-
-            old_count = len(node.children)
-            new_children = new_widget.children
-            new_count = len(new_children)
-            common = min(old_count, new_count)
-
-            for index in range(common):
-                child = self._reconcile(node.children[index], new_children[index])
-                node.children[index] = child
-
-            if old_count > new_count:
-                collector = ErrorCollector()
-
-                for child in node.children[new_count:]:
-                    collector.attempt(partial(self._unmount_subtree, child))
-
-                del node.children[new_count:]
-                self._mark_layout(node)
-
-                collector.raise_if_any()
-            elif new_count > old_count:
-                for child_widget in new_children[old_count:]:
-                    node.children.append(self._instantiate(child_widget, node))
-
-                self._mark_layout(node)
-
-            return node
-
-        assert isinstance(new_widget, Leaf)
-        assert isinstance(old_widget, Leaf)
-        change = classify_widget_change(old_widget, new_widget)
-        node.widget = new_widget
-        self._apply_effects(node, change.effects)
-
-        return node
-
-    def _apply_effects(self, node: _Node, effects: DirtyEffects) -> None:
+    def _apply_effects(self, effects: DirtyEffects) -> None:
         if effects.layout:
-            self._mark_layout(node)
+            self._mark_layout(self.root)
         elif effects.paint:
-            self._mark_paint(node)
+            self._mark_paint(self.root)
 
         if effects.semantics:
-            self._mark_semantics(node)
+            self._mark_semantics(self.root)
 
         if effects.dispatch:
-            self._mark_dispatch(node)
+            self._mark_dispatch(self.root)
 
     # Dirty flags are global for this milestone; node arguments keep the call sites stable.
-    def _mark_layout(self, _node: _Node) -> None:
+    def _mark_layout(self, _node: Node | None) -> None:
         self._layout_dirty = True
         self._paint_dirty = True
         self._semantics_dirty = True
 
-    def _mark_paint(self, _node: _Node) -> None:
+    def _mark_paint(self, _node: Node | None) -> None:
         self._paint_dirty = True
 
-    def _mark_semantics(self, _node: _Node) -> None:
+    def _mark_semantics(self, _node: Node | None) -> None:
         self._semantics_dirty = True
         self._paint_dirty = True
 
-    def _mark_dispatch(self, _node: _Node) -> None:
+    def _mark_dispatch(self, _node: Node | None) -> None:
         self._dispatch_dirty = True
 
     def set_viewport(self, width: float, height: float) -> None:
@@ -466,7 +236,7 @@ class Runtime:
         self.current_display_list = result
         return result
 
-    def _paint_node(self, node: _Node, origin: Offset, commands: list[Any]) -> None:
+    def _paint_node(self, node: Node, origin: Offset, commands: list[Any]) -> None:
         widget = node.widget
         if isinstance(widget, Box):
             style = widget.style
@@ -540,6 +310,13 @@ class Runtime:
 
         if self._semantics_dirty:
             self._rebuild_semantics()
+
+    def _flush_mounts(self) -> None:
+        try:
+            self._reconciler.flush_mounts()
+        except BaseException as error:
+            self._reconciler.abort_mount(error)
+            raise
 
     def _advance_frame_clock(self) -> None:
         now = self._now()
@@ -643,7 +420,7 @@ class Runtime:
 
         self._semantics_dirty = False
 
-    def _build_semantics_node(self, node: _Node) -> SemanticsNode:
+    def _build_semantics_node(self, node: Node) -> SemanticsNode:
         widget = node.widget
         semantics = widget.semantics
         if semantics is None:
@@ -668,7 +445,7 @@ class Runtime:
             children=tuple(self._build_semantics_node(child) for child in node.children),
         )
 
-    def _snapshot_node(self, node: _Node) -> NodeSnapshot:
+    def _snapshot_node(self, node: Node) -> NodeSnapshot:
         if isinstance(node.widget, Composite):
             kind = "composite"
         elif isinstance(node.widget, Layout):

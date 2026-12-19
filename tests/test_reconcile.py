@@ -20,7 +20,8 @@ from quippy import (
     SurfaceStyle,
 )
 from quippy.geometry import Size
-from quippy.testing import TestHarness
+from quippy.runtime import Runtime
+from quippy.testing import FakePlatformBackend, RecordingRendererBackend, TestHarness
 
 pytestmark = pytest.mark.harness
 
@@ -371,3 +372,518 @@ def test_layout_reconciliation_excludes_children_from_spec_comparison():
         assert harness.last_display_list[0].color == green
     finally:
         harness.close()
+
+
+def test_reconcile_runs_mount_update_and_unmount_hooks_in_order():
+    log = []
+    signals = []
+
+    @dataclass(frozen=True, slots=True)
+    class HookChild(Composite):
+        label: str = "a"
+
+        def compose(self, state):
+            log.append(f"child_build:{self.label}")
+            yield Box()
+
+        def on_mount(self):
+            log.append("child_mount")
+
+        def on_update(self, prev):
+            log.append(f"child_update:{prev.label}->{self.label}")
+
+        def on_unmount(self):
+            log.append("child_unmount")
+
+    class HookParent(Composite):
+        def create_state(self):
+            state = State()
+            state.label = Signal("a")
+            signals.append(state.label)
+            return state
+
+        def compose(self, state):
+            log.append("parent_build")
+            yield Box(HookChild(label=state.label.value))
+
+        def on_mount(self):
+            log.append("parent_mount")
+
+        def on_unmount(self):
+            log.append("parent_unmount")
+
+    harness = TestHarness(App(HookParent()))
+
+    try:
+        assert log == [
+            "parent_build",
+            "child_build:a",
+            "parent_mount",
+            "child_mount",
+        ]
+        log.clear()
+        harness.turn()
+        assert log == []
+
+        signals[0].set("b")
+        harness.turn()
+        assert log == ["parent_build", "child_update:a->b", "child_build:b"]
+        assert harness.counters.builds == 2
+        assert harness.counters.rebuilds == 2
+
+        log.clear()
+        harness.close()
+        assert log == ["child_unmount", "parent_unmount"]
+    finally:
+        harness.close()
+
+
+def test_reconcile_preserves_state_and_reconciles_layout_slots_positionally():
+    log = []
+    states = []
+    signals = []
+
+    class ManagedState(State):
+        def __init__(self, name):
+            super().__init__()
+            self.name = name
+
+        def dispose(self):
+            log.append(f"dispose:{self.name}")
+            super().dispose()
+
+    @dataclass(frozen=True, slots=True)
+    class Probe(Composite):
+        name: str = "a"
+
+        def create_state(self):
+            state = ManagedState(self.name)
+            state.value = Signal(0)
+            state.effect(lambda: log.append(f"effect:{state.name}:{state.value.value}"))
+            states.append(state)
+            signals.append(state.value)
+            return state
+
+        def compose(self, state):
+            log.append(f"build:{state.name}")
+            yield Box()
+
+        def on_mount(self):
+            log.append(f"mount:{self.name}")
+
+        def on_update(self, prev):
+            log.append(f"update:{prev.name}->{self.name}")
+
+        def on_unmount(self):
+            log.append(f"unmount:{self.name}")
+
+    parent_signals = []
+
+    class Parent(Composite):
+        def create_state(self):
+            state = State()
+            state.names = Signal(("a", "b"))
+            parent_signals.append(state.names)
+            return state
+
+        def compose(self, state):
+            log.append("build:parent")
+            yield Box(*(Probe(name=name) for name in state.names.value))
+
+        def on_mount(self):
+            log.append("mount:parent")
+
+    harness = TestHarness(App(Parent()))
+
+    try:
+        assert log == [
+            "build:parent",
+            "effect:a:0",
+            "build:a",
+            "effect:b:0",
+            "build:b",
+            "mount:parent",
+            "mount:a",
+            "mount:b",
+        ]
+        assert len(states) == 2
+
+        log.clear()
+        parent_signals[0].set(("a", "c", "d"))
+        harness.turn()
+
+        assert log == [
+            "build:parent",
+            "update:b->c",
+            "build:b",
+            "effect:d:0",
+            "build:d",
+            "mount:d",
+        ]
+        assert len(states) == 3
+        assert [child.widget.name for child in harness.node_tree.children[0].children] == [
+            "a",
+            "c",
+            "d",
+        ]
+
+        log.clear()
+        signals[1].set(5)
+        harness.turn()
+        assert log == ["effect:b:5"]
+
+        log.clear()
+        parent_signals[0].set(("c",))
+        harness.turn()
+
+        assert log == [
+            "build:parent",
+            "update:a->c",
+            "build:a",
+            "unmount:c",
+            "dispose:b",
+            "unmount:d",
+            "dispose:d",
+        ]
+        assert len(states) == 3
+        assert [child.widget.name for child in harness.node_tree.children[0].children] == ["c"]
+    finally:
+        harness.close()
+
+
+def test_reconcile_replaces_types_and_removes_nodes_disposing_state_and_effects():
+    log = []
+    signals = []
+
+    class ManagedState(State):
+        def __init__(self, name):
+            super().__init__()
+            self.name = name
+
+        def dispose(self):
+            log.append(f"dispose:{self.name}")
+            super().dispose()
+
+    class ChildA(Composite):
+        def create_state(self):
+            state = ManagedState("a")
+            state.value = Signal(0)
+            state.effect(lambda: log.append(f"effect:a:{state.value.value}"))
+            signals.append(state.value)
+            return state
+
+        def compose(self, state):
+            yield Box()
+
+        def on_unmount(self):
+            log.append("unmount:a")
+
+    class ChildB(Composite):
+        def create_state(self):
+            state = ManagedState("b")
+            state.value = Signal(0)
+            state.effect(lambda: log.append(f"effect:b:{state.value.value}"))
+            signals.append(state.value)
+            return state
+
+        def compose(self, state):
+            yield Box()
+
+        def on_unmount(self):
+            log.append("unmount:b")
+
+    parent_signals = []
+
+    class Parent(Composite):
+        def create_state(self):
+            state = State()
+            state.mode = Signal("a")
+            parent_signals.append(state.mode)
+            return state
+
+        def compose(self, state):
+            mode = state.mode.value
+            if mode == "a":
+                yield Box(ChildA())
+            elif mode == "b":
+                yield Box(ChildB())
+            else:
+                yield Box()
+
+    harness = TestHarness(App(Parent()))
+
+    try:
+        assert log == ["effect:a:0"]
+
+        log.clear()
+        parent_signals[0].set("b")
+        harness.turn()
+
+        assert log == ["effect:b:0", "unmount:a", "dispose:a"]
+        child_a_signal = signals[0]
+        child_b_signal = signals[1]
+
+        log.clear()
+        child_a_signal.set(1)
+        harness.turn()
+        assert log == []
+
+        child_b_signal.set(2)
+        harness.turn()
+        assert log == ["effect:b:2"]
+
+        log.clear()
+        parent_signals[0].set("none")
+        harness.turn()
+
+        assert log == ["unmount:b", "dispose:b"]
+        assert harness.node_tree.children[0].children == ()
+        assert harness.counters.builds == 3
+
+        log.clear()
+        child_b_signal.set(3)
+        harness.turn()
+        assert log == []
+    finally:
+        harness.close()
+
+
+def test_reconcile_failures_complete_teardown_attach_cleanup_errors_and_skip_frames():
+    # Failed mount: teardown still disposes state and attaches cleanup errors as notes.
+    mount_log = []
+
+    class BadMountState(State):
+        def dispose(self):
+            mount_log.append("mount_state.dispose")
+            raise RuntimeError("mount cleanup boom")
+
+    class BadMount(Composite):
+        def create_state(self):
+            return BadMountState()
+
+        def compose(self, state):
+            yield Box()
+
+        def on_mount(self):
+            raise ValueError("mount boom")
+
+    with pytest.raises(ValueError, match="mount boom") as mount_error:
+        TestHarness(App(BadMount()))
+
+    assert mount_log == ["mount_state.dispose"]
+    assert any("mount cleanup boom" in note for note in mount_error.value.__notes__)
+
+    # Failed update: teardown disposes the surviving state and chains cleanup errors.
+    update_log = []
+    update_signals = []
+
+    class BadUpdateState(State):
+        def dispose(self):
+            update_log.append("update_state.dispose")
+            raise RuntimeError("update cleanup boom")
+
+    @dataclass(frozen=True, slots=True)
+    class UpdateChild(Composite):
+        label: str = "a"
+
+        def create_state(self):
+            return BadUpdateState()
+
+        def compose(self, state):
+            yield Box()
+
+        def on_update(self, prev):
+            update_log.append(f"update:{prev.label}->{self.label}")
+            raise ValueError("update boom")
+
+    class UpdateParent(Composite):
+        def create_state(self):
+            state = State()
+            state.label = Signal("a")
+            update_signals.append(state.label)
+            return state
+
+        def compose(self, state):
+            yield Box(UpdateChild(label=state.label.value))
+
+    update_harness = TestHarness(App(UpdateParent()))
+    try:
+        update_signals[0].set("b")
+        with pytest.raises(ValueError, match="update boom") as update_error:
+            update_harness.turn()
+
+        assert update_log == ["update:a->b", "update_state.dispose"]
+        assert isinstance(update_error.value.__cause__, RuntimeError)
+        assert "update cleanup boom" in str(update_error.value.__cause__)
+        assert update_harness.counters.frames == 0
+        assert update_harness.renderer.frame_count == 0
+        assert update_harness.node_tree is None
+    finally:
+        update_harness.close()
+
+    # Failed removal: all cleanup runs and cleanup errors stay attached to the first error.
+    removal_log = []
+    removal_signals = []
+
+    class BadRemovalState(State):
+        def dispose(self):
+            removal_log.append("removal_state.dispose")
+            raise RuntimeError("removal cleanup boom")
+
+    class RemovalChild(Composite):
+        def create_state(self):
+            return BadRemovalState()
+
+        def compose(self, state):
+            yield Box()
+
+        def on_unmount(self):
+            removal_log.append("removal_child.unmount")
+            raise ValueError("removal boom")
+
+    class RemovalParent(Composite):
+        def create_state(self):
+            state = State()
+            state.show = Signal(True)
+            removal_signals.append(state.show)
+            return state
+
+        def compose(self, state):
+            if state.show.value:
+                yield Box(RemovalChild())
+            else:
+                yield Box()
+
+    removal_harness = TestHarness(App(RemovalParent()))
+    try:
+        removal_signals[0].set(False)
+        with pytest.raises(ValueError, match="removal boom") as removal_error:
+            removal_harness.turn()
+
+        assert removal_log == ["removal_child.unmount", "removal_state.dispose"]
+        assert any(
+            "additional teardown error" in note and "removal cleanup boom" in note
+            for note in removal_error.value.__notes__
+        )
+        assert removal_harness.counters.frames == 0
+        assert removal_harness.renderer.frame_count == 0
+        assert removal_harness.node_tree is None
+    finally:
+        removal_harness.close()
+
+
+@pytest.mark.parametrize("method_name", ["commit_boundary", "run_frame"])
+def test_failed_type_replacement_preserves_old_node_for_runtime_reuse(method_name):
+    signals = []
+
+    @dataclass(frozen=True, slots=True)
+    class Child(Composite):
+        value: int = 0
+
+        def create_state(self):
+            return State()
+
+        def compose(self, state):
+            yield Box()
+
+    class BadChild(Composite):
+        def create_state(self):
+            return object()
+
+        def compose(self, state):
+            yield Box()
+
+    class Root(Composite):
+        def create_state(self):
+            state = State()
+            state.kind = Signal("child")
+            signals.append(state.kind)
+            return state
+
+        def compose(self, state):
+            if state.kind.value == "bad":
+                yield Box(BadChild())
+            else:
+                yield Box(Child())
+
+    runtime = Runtime(
+        platform=FakePlatformBackend(),
+        renderer=RecordingRendererBackend(),
+        text_measurer=None,
+    )
+    runtime.mount(Root())
+    assert runtime.root is not None
+    old = runtime.root.children[0].children[0]
+
+    signals[0].set("bad")
+    with pytest.raises(TypeError, match="create_state"):
+        getattr(runtime, method_name)()
+
+    assert runtime.root.children[0].children[0] is old
+    assert not old.disposed
+    assert old.state is not None
+    assert old.composition_effect is not None
+    assert old.children
+
+    signals[0].set("child")
+    getattr(runtime, method_name)()
+
+    assert runtime.root.children[0].children[0] is old
+    assert not old.disposed
+
+
+@pytest.mark.parametrize("method_name", ["commit_boundary", "run_frame"])
+def test_mount_hook_failure_tears_down_runtime_root(method_name):
+    mount_log = []
+    signals = []
+
+    class BadMount(Composite):
+        def create_state(self):
+            return State()
+
+        def compose(self, state):
+            yield Box()
+
+        def on_mount(self):
+            mount_log.append("bad_mount")
+            raise ValueError("mount boom")
+
+        def on_unmount(self):
+            mount_log.append("bad_unmount")
+
+    class GoodMount(Composite):
+        def create_state(self):
+            return State()
+
+        def compose(self, state):
+            yield Box()
+
+        def on_mount(self):
+            mount_log.append("good_mount")
+
+    class Root(Composite):
+        def create_state(self):
+            state = State()
+            state.kind = Signal("initial")
+            signals.append(state.kind)
+            return state
+
+        def compose(self, state):
+            if state.kind.value == "bad":
+                yield Box(BadMount(), GoodMount())
+            else:
+                yield Box()
+
+    runtime = Runtime(
+        platform=FakePlatformBackend(),
+        renderer=RecordingRendererBackend(),
+        text_measurer=None,
+    )
+    runtime.mount(Root())
+
+    signals[0].set("bad")
+    with pytest.raises(ValueError, match="mount boom"):
+        getattr(runtime, method_name)()
+
+    assert mount_log == ["bad_mount", "bad_unmount"]
+    assert runtime.root is None

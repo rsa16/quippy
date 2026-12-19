@@ -1,17 +1,35 @@
-"""Compare widget specs and flag scopes for what needs to be invalidated.
+"""Compare widget specs and reconcile retained nodes.
 
-The current supported invalidation scopes are are layout, paint,
-semantics, and pointer dispatch. These names are available in this
-package, but not from ``quippy``.
+For specs of the same widget type, this module determines which invalidation
+scopes need updating: layout, paint, semantics, or pointer dispatch. It also
+manages child slots and the lifecycle transitions for mounting, reconciliation,
+unmounting, and disposal.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, fields, is_dataclass
+from functools import partial
+from typing import Any
 
-from .reactive import values_equal
+from ._errors import ErrorCollector
+from .geometry import BoxConstraints, Offset, Size
+from .reactive import (
+    Effect,
+    build_scope,
+    hook_scope,
+    values_equal,
+)
 from .style import Style
-from .widget import Composite, Layout, Widget
+from .widget import (
+    Composite,
+    Layout,
+    Leaf,
+    State,
+    Widget,
+    consume_composition,
+)
 
 _BASE_FIELDS = ("modifiers", "behaviors", "style", "hit_slop", "semantics")
 _LAYOUT_EXCLUDED_FIELDS = ("children",)
@@ -36,6 +54,282 @@ class SpecChange:
 
     effects: DirtyEffects = field(default_factory=DirtyEffects)
     props_changed: bool = False
+
+
+class Node:
+    """The retained runtime identity for one widget spec in the tree."""
+
+    __slots__ = (
+        "_composed_once",
+        "children",
+        "composition_effect",
+        "constraints",
+        "disposed",
+        "mounted",
+        "offset",
+        "parent",
+        "size",
+        "state",
+        "widget",
+    )
+
+    def __init__(self, widget: Widget, parent: Node | None) -> None:
+        self.widget = widget
+        self.parent = parent
+        self.children: list[Node] = []
+        self.state: State | None = None
+        self.composition_effect: Effect | None = None
+        self.size = Size()
+        self.offset = Offset()
+        self.constraints = BoxConstraints()
+        self._composed_once = False
+        self.mounted = False
+        self.disposed = False
+
+
+def _cleanup_with_note(error: BaseException, cleanup: Callable[[], Any]) -> None:
+    try:
+        cleanup()
+    except BaseException as cleanup_error:
+        if hasattr(error, "add_note"):
+            error.add_note(f"teardown error: {cleanup_error!r}")
+
+
+class Reconciler:
+    """Own retained nodes and apply tree and lifecycle transitions."""
+
+    def __init__(
+        self,
+        *,
+        on_dirty: Callable[[DirtyEffects], None],
+        on_build: Callable[[Composite, bool], None],
+    ) -> None:
+        self.root: Node | None = None
+        self._on_dirty = on_dirty
+        self._on_build = on_build
+        self._pending_mounts: list[Node] = []
+
+    def mount(self, widget: Widget) -> Node:
+        """Instantiate a root tree, attach it, and run pending mount hooks."""
+        root = self._instantiate(widget, None)
+        self.root = root
+        self.flush_mounts()
+        return root
+
+    def abort_mount(self, error: BaseException) -> None:
+        """Clear a failed mount and finish teardown, noting cleanup errors on ``error``."""
+        target = self.root
+        self.root = None
+        self._pending_mounts.clear()
+        if target is not None:
+            _cleanup_with_note(error, lambda: self._unmount_subtree(target))
+
+    def unmount(self) -> None:
+        """Remove the mounted tree and dispose its effects and state."""
+        root = self.root
+        self._pending_mounts.clear()
+        try:
+            if root is not None:
+                self._unmount_subtree(root)
+        finally:
+            self.root = None
+
+    def flush_mounts(self) -> None:
+        """Run parent-first mount hooks for pending Composite nodes."""
+        if not self._pending_mounts:
+            return
+
+        pending = self._pending_mounts
+        self._pending_mounts = []
+
+        for node in pending:
+            if node.disposed or node.mounted:
+                continue
+
+            if isinstance(node.widget, Composite):
+                node.mounted = True
+                with hook_scope():
+                    node.widget.on_mount()
+
+    def _dispose_subtree(self, node: Node) -> None:
+        if node.disposed:
+            return
+
+        node.disposed = True
+        children = tuple(node.children)
+        node.children.clear()
+        node.parent = None
+        effect = node.composition_effect
+        node.composition_effect = None
+        state = node.state
+        node.state = None
+
+        collector = ErrorCollector()
+
+        for child in children:
+            collector.attempt(partial(self._dispose_subtree, child))
+
+        if effect is not None:
+            collector.attempt(effect.dispose)
+
+        if state is not None:
+            collector.attempt(state.dispose)
+
+        collector.raise_if_any()
+
+    def _unmount_subtree(self, node: Node) -> None:
+        """Run unmount hooks from the leaves up, then detach and dispose the subtree."""
+        collector = ErrorCollector()
+
+        def run_hooks(current: Node) -> None:
+            if current.disposed:
+                return
+
+            for child in tuple(current.children):
+                run_hooks(child)
+
+            if isinstance(current.widget, Composite) and current.mounted:
+                widget = current.widget
+
+                def run_unmount_hook() -> None:
+                    with hook_scope():
+                        widget.on_unmount()
+
+                collector.attempt(run_unmount_hook)
+
+        run_hooks(node)
+
+        collector.attempt(lambda: self._dispose_subtree(node))
+
+        collector.raise_if_any()
+
+    def _instantiate(self, widget: Widget, parent: Node | None) -> Node:
+        if not isinstance(widget, Widget):
+            raise TypeError("widget tree nodes must be Widget instances")
+
+        node = Node(widget, parent)
+
+        try:
+            if isinstance(widget, Composite):
+                self._pending_mounts.append(node)
+                state = widget.create_state()
+                if not isinstance(state, State):
+                    raise TypeError("Composite.create_state() must return a State")
+
+                node.state = state
+
+                def run_composition() -> None:
+                    first = not node._composed_once
+
+                    with build_scope():
+                        current = node.widget
+                        assert isinstance(current, Composite)
+                        new_root = consume_composition(current, state)
+
+                        if first:
+                            child = self._instantiate(new_root, node)
+                            node.children.append(child)
+                            self._on_build(current, False)
+                        else:
+                            old_child = node.children[0]
+                            new_child = self._reconcile(old_child, new_root)
+                            node.children[0] = new_child
+                            self._on_build(current, True)
+
+                        node._composed_once = True
+
+                node.composition_effect = Effect(run_composition)
+
+            elif isinstance(widget, Layout):
+                for child_widget in widget.children:
+                    node.children.append(self._instantiate(child_widget, node))
+        except BaseException as error:
+            _cleanup_with_note(error, lambda: self._dispose_subtree(node))
+            raise
+
+        return node
+
+    def _reconcile(self, node: Node, new_widget: Widget) -> Node:
+        old_widget = node.widget
+        if type(old_widget) is not type(new_widget):
+            parent = node.parent
+            replacement = self._instantiate(new_widget, parent)
+            try:
+                self._unmount_subtree(node)
+            except BaseException as error:
+                _cleanup_with_note(error, lambda: self._dispose_subtree(replacement))
+                raise
+            self._on_dirty(DirtyEffects(layout=True))
+            return replacement
+
+        if old_widget is new_widget:
+            return node
+
+        if isinstance(new_widget, Composite):
+            assert isinstance(old_widget, Composite)
+            change = classify_widget_change(old_widget, new_widget)
+
+            if not change.props_changed and not change.effects:
+                return node
+
+            node.widget = new_widget
+
+            if change.props_changed:
+                with hook_scope():
+                    new_widget.on_update(old_widget)
+
+            self._emit_effects(change.effects)
+
+            if change.props_changed:
+                assert node.composition_effect is not None
+                node.composition_effect.run()
+
+            return node
+
+        if isinstance(new_widget, Layout):
+            assert isinstance(old_widget, Layout)
+            change = classify_widget_change(old_widget, new_widget)
+            node.widget = new_widget
+            self._emit_effects(change.effects)
+
+            old_count = len(node.children)
+            new_children = new_widget.children
+            new_count = len(new_children)
+            common = min(old_count, new_count)
+
+            for index in range(common):
+                child = self._reconcile(node.children[index], new_children[index])
+                node.children[index] = child
+
+            if old_count > new_count:
+                collector = ErrorCollector()
+
+                for child in node.children[new_count:]:
+                    collector.attempt(partial(self._unmount_subtree, child))
+
+                del node.children[new_count:]
+                self._on_dirty(DirtyEffects(layout=True))
+
+                collector.raise_if_any()
+            elif new_count > old_count:
+                for child_widget in new_children[old_count:]:
+                    node.children.append(self._instantiate(child_widget, node))
+
+                self._on_dirty(DirtyEffects(layout=True))
+
+            return node
+
+        assert isinstance(new_widget, Leaf)
+        assert isinstance(old_widget, Leaf)
+        change = classify_widget_change(old_widget, new_widget)
+        node.widget = new_widget
+        self._emit_effects(change.effects)
+
+        return node
+
+    def _emit_effects(self, effects: DirtyEffects) -> None:
+        if effects:
+            self._on_dirty(effects)
 
 
 def _widget_fields_equal(
