@@ -1,13 +1,17 @@
 """End-to-end harness tests for the Composite/Signal/Box walking skeleton."""
 
+from dataclasses import FrozenInstanceError, dataclass
+
 import pytest
+
+from quippy import App, Box, Color, Composite, Fill, Signal, State, SurfaceStyle
+from quippy.geometry import Rect
+from quippy.testing import RecordingRendererBackend, TestHarness
 
 pytestmark = pytest.mark.harness
 
 
 def _root_widget(color_signal_ref):
-    from quippy import Box, Color, Composite, State, Signal, SurfaceStyle
-
     class ColorBox(Composite):
         def create_state(self):
             state = State()
@@ -22,10 +26,6 @@ def _root_widget(color_signal_ref):
 
 
 def test_composite_signal_box_produces_one_fill_after_measure_place_paint():
-    from quippy import App, Fill
-    from quippy.geometry import Rect
-    from quippy.testing import TestHarness
-
     signals = []
     harness = TestHarness(App(_root_widget(signals)))
     assert harness.counters.turns == 0
@@ -62,14 +62,11 @@ def test_composite_signal_box_produces_one_fill_after_measure_place_paint():
     assert tree.children[0].kind == "layout"
     assert tree.children[0].size.width == 800.0
     assert tree.children[0].size.height == 600.0
-    with pytest.raises(Exception):
+    with pytest.raises(FrozenInstanceError):
         tree.size = tree.size
 
 
 def test_signal_write_rebuilds_only_subscriber_once_and_updates_fill():
-    from quippy import App, Box, Color, Composite, State, Signal, SurfaceStyle
-    from quippy.testing import TestHarness
-
     observed_builds = []
     static_builds = []
     signals = []
@@ -141,9 +138,6 @@ def test_signal_write_rebuilds_only_subscriber_once_and_updates_fill():
 
 
 def test_turn_processes_events_then_posted_callbacks_then_one_frame():
-    from quippy import App, Box, Color, Composite, State, Signal, SurfaceStyle
-    from quippy.testing import TestHarness
-
     log = []
     signals = []
 
@@ -173,9 +167,6 @@ def test_turn_processes_events_then_posted_callbacks_then_one_frame():
 
 
 def test_idle_turn_does_no_work_and_records_would_block():
-    from quippy import App
-    from quippy.testing import TestHarness
-
     signals = []
     harness = TestHarness(App(_root_widget(signals)))
     harness.turn()
@@ -206,11 +197,6 @@ def test_idle_turn_does_no_work_and_records_would_block():
 
 
 def test_same_type_composite_prop_change_recomposes():
-    from dataclasses import dataclass
-
-    from quippy import App, Box, Color, Composite, Signal, State, SurfaceStyle
-    from quippy.testing import TestHarness
-
     signals = []
 
     @dataclass(frozen=True, slots=True)
@@ -243,9 +229,6 @@ def test_same_type_composite_prop_change_recomposes():
 
 
 def test_close_during_turn_stops_dispatch_and_skips_frame():
-    from quippy import App
-    from quippy.testing import TestHarness
-
     log = []
     harness = TestHarness(App(_root_widget([])))
     harness.turn()
@@ -264,9 +247,6 @@ def test_close_during_turn_stops_dispatch_and_skips_frame():
 
 
 def test_shutdown_destroys_window_even_if_renderer_close_fails():
-    from quippy import App
-    from quippy.testing import RecordingRendererBackend, TestHarness
-
     class FailingCloseRenderer(RecordingRendererBackend):
         def close(self):
             super().close()

@@ -10,13 +10,15 @@ Usage:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 from .geometry import Rect
 
 
 class SemanticsRole(Enum):
+    """The accessibility role attached to a widget's semantics."""
+
     NONE = "none"
     TEXT = "text"
     BUTTON = "button"
@@ -74,7 +76,7 @@ class SemanticsNode:
     hint: str | None = None
     enabled: bool = True
     selected: bool = False
-    rect: Rect = Rect()
+    rect: Rect = field(default_factory=Rect)
     children: tuple[SemanticsNode, ...] = ()
 
     def __post_init__(self) -> None:

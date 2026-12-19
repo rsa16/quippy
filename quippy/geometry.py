@@ -14,49 +14,37 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from enum import Enum
+from typing import ClassVar
+
+from ._validation import finite, non_negative
 
 
 class LayoutError(RuntimeError):
     """Raised when a layout rule is broken."""
 
 
-def _finite(value: float, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{name} must be a number")
-
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError(f"{name} must be finite")
-
-    return result
-
-
-def _non_negative(value: float, name: str) -> float:
-    result = _finite(value, name)
-    if result < 0.0:
-        raise ValueError(f"{name} must be non-negative")
-
-    return result
-
-
 @dataclass(frozen=True, slots=True)
 class Size:
+    """A finite, non-negative width and height in logical pixels."""
+
     width: float = 0.0
     height: float = 0.0
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "width", _non_negative(self.width, "width"))
-        object.__setattr__(self, "height", _non_negative(self.height, "height"))
+        object.__setattr__(self, "width", non_negative(self.width, "width"))
+        object.__setattr__(self, "height", non_negative(self.height, "height"))
 
 
 @dataclass(frozen=True, slots=True)
 class Offset:
+    """A finite two-dimensional offset in logical pixels."""
+
     x: float = 0.0
     y: float = 0.0
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "x", _finite(self.x, "x"))
-        object.__setattr__(self, "y", _finite(self.y, "y"))
+        object.__setattr__(self, "x", finite(self.x, "x"))
+        object.__setattr__(self, "y", finite(self.y, "y"))
 
     def __add__(self, other: Offset) -> Offset:
         if not isinstance(other, Offset):
@@ -66,16 +54,18 @@ class Offset:
 
 @dataclass(frozen=True, slots=True)
 class Rect:
+    """A finite origin and non-negative width and height."""
+
     x: float = 0.0
     y: float = 0.0
     width: float = 0.0
     height: float = 0.0
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "x", _finite(self.x, "x"))
-        object.__setattr__(self, "y", _finite(self.y, "y"))
-        object.__setattr__(self, "width", _non_negative(self.width, "width"))
-        object.__setattr__(self, "height", _non_negative(self.height, "height"))
+        object.__setattr__(self, "x", finite(self.x, "x"))
+        object.__setattr__(self, "y", finite(self.y, "y"))
+        object.__setattr__(self, "width", non_negative(self.width, "width"))
+        object.__setattr__(self, "height", non_negative(self.height, "height"))
 
     @property
     def size(self) -> Size:
@@ -100,8 +90,8 @@ class BoxConstraints:
     max_height: float = math.inf
 
     def __post_init__(self) -> None:
-        min_width = _non_negative(self.min_width, "min_width")
-        min_height = _non_negative(self.min_height, "min_height")
+        min_width = non_negative(self.min_width, "min_width")
+        min_height = non_negative(self.min_height, "min_height")
         if isinstance(self.max_width, bool) or not isinstance(self.max_width, (int, float)):
             raise TypeError("max_width must be a number")
         if isinstance(self.max_height, bool) or not isinstance(self.max_height, (int, float)):
@@ -124,14 +114,14 @@ class BoxConstraints:
     @classmethod
     def tight(cls, width: float, height: float) -> BoxConstraints:
         """Require exactly this width and height."""
-        width = _non_negative(width, "width")
-        height = _non_negative(height, "height")
+        width = non_negative(width, "width")
+        height = non_negative(height, "height")
         return cls(width, width, height, height)
 
     @classmethod
     def loose(cls, width: float, height: float) -> BoxConstraints:
         """Allow any size up to this width and height."""
-        return cls(0.0, _non_negative(width, "width"), 0.0, _non_negative(height, "height"))
+        return cls(0.0, non_negative(width, "width"), 0.0, non_negative(height, "height"))
 
     @classmethod
     def expand(cls, width: float = math.inf, height: float = math.inf) -> BoxConstraints:
@@ -156,14 +146,14 @@ class BoxConstraints:
 
     def tighten(self, width: float | None = None, height: float | None = None) -> BoxConstraints:
         if width is not None:
-            width = _non_negative(width, "width")
+            width = non_negative(width, "width")
             clamped = min(max(width, self.min_width), self.max_width)
             min_width = max_width = clamped
         else:
             min_width, max_width = self.min_width, self.max_width
 
         if height is not None:
-            height = _non_negative(height, "height")
+            height = non_negative(height, "height")
             clamped = min(max(height, self.min_height), self.max_height)
             min_height = max_height = clamped
         else:
@@ -198,9 +188,19 @@ class Alignment:
     x: float = 0.0
     y: float = 0.0
 
+    top_left: ClassVar[Alignment]
+    top_center: ClassVar[Alignment]
+    top_right: ClassVar[Alignment]
+    center_left: ClassVar[Alignment]
+    center: ClassVar[Alignment]
+    center_right: ClassVar[Alignment]
+    bottom_left: ClassVar[Alignment]
+    bottom_center: ClassVar[Alignment]
+    bottom_right: ClassVar[Alignment]
+
     def __post_init__(self) -> None:
-        x = _finite(self.x, "x")
-        y = _finite(self.y, "y")
+        x = finite(self.x, "x")
+        y = finite(self.y, "y")
         if not (-1.0 <= x <= 1.0 and -1.0 <= y <= 1.0):
             raise ValueError("alignment components must be in [-1, 1]")
 
@@ -221,6 +221,8 @@ Alignment.bottom_right = Alignment(1.0, 1.0)
 
 @dataclass(frozen=True, slots=True)
 class EdgeInsets:
+    """Non-negative physical insets on each edge."""
+
     left: float = 0.0
     top: float = 0.0
     right: float = 0.0
@@ -228,11 +230,13 @@ class EdgeInsets:
 
     def __post_init__(self) -> None:
         for name in ("left", "top", "right", "bottom"):
-            object.__setattr__(self, name, _non_negative(getattr(self, name), name))
+            object.__setattr__(self, name, non_negative(getattr(self, name), name))
 
 
 @dataclass(frozen=True, slots=True)
 class EdgeInsetsDirectional:
+    """Non-negative logical insets resolved against the inherited direction."""
+
     start: float = 0.0
     end: float = 0.0
     top: float = 0.0
@@ -240,7 +244,7 @@ class EdgeInsetsDirectional:
 
     def __post_init__(self) -> None:
         for name in ("start", "end", "top", "bottom"):
-            object.__setattr__(self, name, _non_negative(getattr(self, name), name))
+            object.__setattr__(self, name, non_negative(getattr(self, name), name))
 
 
 class Direction(Enum):

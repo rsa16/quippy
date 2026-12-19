@@ -13,14 +13,19 @@ Usage:
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, NoReturn
+from typing import Any, NoReturn
 
+from ._errors import ErrorCollector
+from ._threading import require_ui_thread
 from .geometry import Direction
-from .reactive import _assert_ui_thread, discard_effects
-from .runtime import Runtime, _ErrorCollector
+from .reactive import discard_effects
+from .runtime import Runtime
 from .style import Color
 from .widget import Widget
+
+_WHITE = Color(1.0, 1.0, 1.0, 1.0)
 
 
 def _event_field(event: Any, *names: str) -> Any:
@@ -110,7 +115,7 @@ class App:
         resizable: bool = True,
         min_size: tuple[int, int] | None = None,
         vsync: bool = True,
-        background: Color = Color(1.0, 1.0, 1.0, 1.0),
+        background: Color = _WHITE,
         direction: Direction = Direction.LTR,
     ) -> None:
         if not isinstance(root, Widget):
@@ -148,7 +153,7 @@ class App:
             wake()
 
     def _start(self) -> None:
-        _assert_ui_thread()
+        require_ui_thread()
         if self._started:
             raise RuntimeError("an App cannot be restarted")
         if self.platform is None or self.renderer is None:
@@ -188,8 +193,8 @@ class App:
 
         renderer.create(
             platform.surface_descriptor(),
-            width_px=int(round(physical_width)),
-            height_px=int(round(physical_height)),
+            width_px=round(physical_width),
+            height_px=round(physical_height),
             scale=platform.scale,
             vsync=self.vsync,
             background=self.background,
@@ -233,8 +238,8 @@ class App:
 
     def _configure_surface(self, metrics: _SurfaceMetrics) -> None:
         self.renderer.resize(
-            width_px=int(round(metrics.physical_width)),
-            height_px=int(round(metrics.physical_height)),
+            width_px=round(metrics.physical_width),
+            height_px=round(metrics.physical_height),
             scale=metrics.scale,
         )
 
@@ -347,7 +352,7 @@ class App:
 
     def _turn(self) -> None:
         """Handle events and callbacks, run effects and a frame, then wait if idle."""
-        _assert_ui_thread()
+        require_ui_thread()
         if not self._started:
             self._start()
         if self._closing:
@@ -363,10 +368,11 @@ class App:
             self._raise_after_shutdown(exc)
 
     def _shutdown(self) -> None:
-        """Shut down the runtime, renderer, and platform in that order,
-        keeping the first error.
+        """Shut down the runtime, renderer, and platform in that order.
+
+        Keep the first error when more than one teardown step fails.
         """
-        _assert_ui_thread()
+        require_ui_thread()
         if self._shutdown_done:
             return
 
@@ -376,7 +382,7 @@ class App:
             self._posted.clear()
 
         runtime = self._runtime
-        collector = _ErrorCollector()
+        collector = ErrorCollector()
         collector.attempt(discard_effects)
 
         if self._started:
@@ -411,7 +417,7 @@ class App:
         self._scheduled_deadline = None
 
     def run(self) -> None:
-        _assert_ui_thread()
+        require_ui_thread()
         if self._started:
             raise RuntimeError("an App cannot be restarted")
         if self._closing:

@@ -14,11 +14,12 @@ Usage:
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 from .app import App
-from .runtime import NodeSnapshot, PresentOutcome, RenderOutcome
+from .runtime import NodeSnapshot, PresentOutcome, RenderOutcome, Runtime
 from .semantics import SemanticsTree
 from .style import Color
 from .widget import Widget
@@ -215,8 +216,9 @@ class FakePlatformBackend:
         self.deadline_requests.append(deadline)
 
     def wait_for_event(self, deadline: float | None = None) -> bool:
-        """Return whether an event is waiting. If none is waiting, record that
-        the call would have blocked.
+        """Return whether an event is waiting.
+
+        If none is waiting, record that the call would have blocked.
         """
         if self._events:
             return True
@@ -329,6 +331,8 @@ class RecordingRendererBackend:
 
 @dataclass(frozen=True, slots=True)
 class HarnessCounters:
+    """An immutable snapshot of runtime counters exposed to tests."""
+
     turns: int = 0
     frames: int = 0
     presents: int = 0
@@ -402,7 +406,9 @@ class TestHarness:
         self.renderer: RecordingRendererBackend = app.renderer
         self.text_measurer = app.text_measurer
         app._start()
-        self._runtime = app._runtime
+        runtime = app._runtime
+        assert runtime is not None
+        self._runtime: Runtime = runtime
 
     @property
     def counters(self) -> HarnessCounters:

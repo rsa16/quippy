@@ -15,12 +15,15 @@ Usage:
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, fields
-from typing import Any, Callable, Iterator
+from typing import Any
 
-from .geometry import Alignment, BoxConstraints, LayoutError, Offset, Size, _finite
-from .reactive import Effect, Signal, _assert_ui_thread
+from ._threading import require_ui_thread
+from ._validation import finite
+from .geometry import Alignment, BoxConstraints, LayoutError, Offset, Size
+from .reactive import Effect, Signal
 from .semantics import Semantics
 from .style import Style, SurfaceStyle
 
@@ -29,19 +32,19 @@ class State:
     """A node's local signals and effects."""
 
     def __init__(self) -> None:
-        _assert_ui_thread()
+        require_ui_thread()
         self._effects: list[Effect] = []
         self._disposed = False
 
     def effect(self, fn: Callable[[], Any]) -> Effect:
         """Create an effect owned by this node. It is disposed with the node."""
-        _assert_ui_thread()
+        require_ui_thread()
         effect = Effect(fn)
         self._effects.append(effect)
         return effect
 
     def dispose(self) -> None:
-        _assert_ui_thread()
+        require_ui_thread()
         if self._disposed:
             return
 
@@ -63,10 +66,10 @@ class Widget:
     semantics: Semantics | None = None
 
     def __post_init__(self) -> None:
-        _assert_ui_thread()
+        require_ui_thread()
         object.__setattr__(self, "modifiers", tuple(self.modifiers))
         object.__setattr__(self, "behaviors", tuple(self.behaviors))
-        object.__setattr__(self, "hit_slop", _finite(self.hit_slop, "hit_slop"))
+        object.__setattr__(self, "hit_slop", finite(self.hit_slop, "hit_slop"))
 
         if self.semantics is not None and not isinstance(self.semantics, Semantics):
             raise TypeError("semantics must be a Semantics or None")
@@ -230,12 +233,14 @@ class Box(Layout):
         Widget.__post_init__(self)
 
     def _with_children(self, children: tuple[Widget, ...]) -> Box:
+        style = self.style
+        assert isinstance(style, SurfaceStyle)
         return Box(
             *children,
             alignment=self.alignment,
             modifiers=self.modifiers,
             behaviors=self.behaviors,
-            style=self.style,
+            style=style,
             hit_slop=self.hit_slop,
             semantics=self.semantics,
         )
@@ -279,7 +284,7 @@ class Box(Layout):
         size = constraints.constrain(Size(width, height))
         fx = (self.alignment.x + 1.0) / 2.0
         fy = (self.alignment.y + 1.0) / 2.0
-        for child, child_size in zip(ctx.children, child_sizes):
+        for child, child_size in zip(ctx.children, child_sizes, strict=True):
             dx = (size.width - child_size.width) * fx
             dy = (size.height - child_size.height) * fy
             ctx.place(child, Offset(dx, dy))
@@ -328,7 +333,8 @@ _compose_context: ContextVar[ComposeContext | None] = ContextVar(
 
 
 def consume_composition(composite: Composite, state: State) -> Widget:
-    _assert_ui_thread()
+    """Run a Composite's composition and return its single root Widget spec."""
+    require_ui_thread()
     ctx = ComposeContext()
     token: Token[ComposeContext | None] = _compose_context.set(ctx)
     try:

@@ -2,12 +2,15 @@
 
 import pytest
 
+from quippy import Color, Fill
+from quippy.geometry import Rect
+from quippy.runtime import PresentOutcome, RenderOutcome
+from quippy.testing import FakePlatformBackend, RecordingRendererBackend
+
 pytestmark = pytest.mark.harness
 
 
 def test_fake_platform_backend_records_clock_events_deadlines_and_lifecycle():
-    from quippy.testing import FakePlatformBackend
-
     platform = FakePlatformBackend()
     assert platform.monotonic() == 0.0
     platform.set(1.25)
@@ -53,11 +56,6 @@ def test_fake_platform_backend_records_clock_events_deadlines_and_lifecycle():
 
 
 def test_recording_renderer_backend_records_ordered_commands_and_counters():
-    from quippy import Color, Fill
-    from quippy.geometry import Rect
-    from quippy.runtime import PresentOutcome, RenderOutcome
-    from quippy.testing import RecordingRendererBackend
-
     renderer = RecordingRendererBackend()
     renderer.create(
         "fake-surface",

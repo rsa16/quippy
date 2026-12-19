@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import dataclass
 
 import pytest
+
+from quippy import App, Box, Color, Composite, Leaf, Signal, State, SurfaceStyle
+from quippy.geometry import Size
+from quippy.reactive import paint_scope
+from quippy.testing import CloseEvent, FakePlatformBackend, RecordingRendererBackend, TestHarness
 
 pytestmark = pytest.mark.harness
 
 
 def _color_root(signals, builds=None):
-    from quippy import Box, Color, Composite, Signal, State, SurfaceStyle
-
     class Root(Composite):
         def create_state(self):
             state = State()
@@ -28,9 +32,6 @@ def _color_root(signals, builds=None):
 
 
 def test_run_mounts_initial_commit_blocks_until_close_and_cannot_restart():
-    from quippy import App
-    from quippy.testing import CloseEvent, FakePlatformBackend, RecordingRendererBackend
-
     order = []
 
     class OrderPlatform(FakePlatformBackend):
@@ -89,9 +90,6 @@ def test_run_mounts_initial_commit_blocks_until_close_and_cannot_restart():
 
 
 def test_ui_thread_only_apis_and_thread_safe_post_close():
-    from quippy import App, State
-    from quippy.testing import TestHarness
-
     signals = []
     harness = TestHarness(App(_color_root(signals)))
     harness.turn()
@@ -99,7 +97,7 @@ def test_ui_thread_only_apis_and_thread_safe_post_close():
 
     def worker():
         try:
-            signals[0].value
+            _ = signals[0].value
         except BaseException as error:
             errors.append(("read", error))
         try:
@@ -111,11 +109,11 @@ def test_ui_thread_only_apis_and_thread_safe_post_close():
         except BaseException as error:
             errors.append(("state", error))
         try:
-            harness.node_tree
+            _ = harness.node_tree
         except BaseException as error:
             errors.append(("runtime", error))
         try:
-            harness.frame_deadline
+            _ = harness.frame_deadline
         except BaseException as error:
             errors.append(("deadline", error))
 
@@ -124,7 +122,7 @@ def test_ui_thread_only_apis_and_thread_safe_post_close():
     thread.join()
 
     assert {name for name, _ in errors} == {"read", "write", "state", "runtime", "deadline"}
-    assert all(isinstance(error, AssertionError) for _, error in errors)
+    assert all(isinstance(error, RuntimeError) for _, error in errors)
 
     log = []
     payload = object()
@@ -156,9 +154,6 @@ def test_ui_thread_only_apis_and_thread_safe_post_close():
 
 
 def test_turn_order_mid_turn_work_waits_and_commits_coalesce_into_one_frame():
-    from quippy import App, Color
-    from quippy.testing import TestHarness
-
     log = []
     signals = []
     harness = TestHarness(App(_color_root(signals)))
@@ -199,9 +194,6 @@ def test_turn_order_mid_turn_work_waits_and_commits_coalesce_into_one_frame():
 
 
 def test_harness_deadline_api_drives_frame_callback_and_idles_without_deadline():
-    from quippy import App, Color
-    from quippy.testing import TestHarness
-
     signals = []
     harness = TestHarness(App(_color_root(signals)))
     harness.turn()
@@ -238,9 +230,6 @@ def test_harness_deadline_api_drives_frame_callback_and_idles_without_deadline()
 
 
 def test_resize_relayouts_and_scale_only_change_repaints_without_layout():
-    from quippy import App, Color
-    from quippy.testing import TestHarness
-
     signals = []
     harness = TestHarness(App(_color_root(signals)))
     harness.turn()
@@ -292,9 +281,6 @@ def test_resize_relayouts_and_scale_only_change_repaints_without_layout():
 
 @pytest.mark.parametrize("event", [{"kind": "quit"}, {"kind": "close"}])
 def test_quit_and_close_requests_call_app_close(event):
-    from quippy import App
-    from quippy.testing import TestHarness
-
     harness = TestHarness(App(_color_root([])))
     harness.turn()
     frames = harness.counters.frames
@@ -309,9 +295,6 @@ def test_quit_and_close_requests_call_app_close(event):
 
 
 def test_fatal_posted_callback_discards_queue_skips_frame_and_chains_teardown():
-    from quippy import App, Box, Composite, State
-    from quippy.testing import FakePlatformBackend, RecordingRendererBackend, TestHarness
-
     log = []
 
     class TrackedState(State):
@@ -376,13 +359,6 @@ def test_fatal_posted_callback_discards_queue_skips_frame_and_chains_teardown():
 
 
 def test_signal_write_during_layout_and_paint_is_rejected():
-    from dataclasses import dataclass
-
-    from quippy import App, Composite, Leaf, Signal, State
-    from quippy.geometry import Size
-    from quippy.reactive import paint_scope
-    from quippy.testing import TestHarness
-
     signals = []
 
     @dataclass(frozen=True, slots=True)
@@ -412,17 +388,13 @@ def test_signal_write_during_layout_and_paint_is_rejected():
 
     signal = Signal(0)
     try:
-        with pytest.raises(RuntimeError, match="paint"):
-            with paint_scope():
-                signal.set(1)
+        with pytest.raises(RuntimeError, match="paint"), paint_scope():
+            signal.set(1)
     finally:
         assert signal.value == 0
 
 
 def test_fatal_event_handler_and_effect_abort_without_presenting():
-    from quippy import App, Box, Composite, Signal, State
-    from quippy.testing import TestHarness
-
     log = []
     signals = []
     harness = TestHarness(App(_color_root(signals)))
@@ -481,9 +453,6 @@ def test_fatal_event_handler_and_effect_abort_without_presenting():
 
 
 def test_pending_deadline_is_cleared_on_shutdown():
-    from quippy import App
-    from quippy.testing import TestHarness
-
     harness = TestHarness(App(_color_root([])))
     harness.turn()
     harness.schedule_frame(5.0)
@@ -499,9 +468,6 @@ def test_pending_deadline_is_cleared_on_shutdown():
 
 
 def test_on_unmount_hooks_run_while_root_is_still_attached():
-    from quippy import App, Box, Composite
-    from quippy.testing import TestHarness
-
     holder = {}
     attached = []
 
@@ -522,9 +488,6 @@ def test_on_unmount_hooks_run_while_root_is_still_attached():
 
 
 def test_requested_frame_and_callback_rescheduling_are_on_demand():
-    from quippy import App, Color
-    from quippy.testing import TestHarness
-
     signals = []
     harness = TestHarness(App(_color_root(signals)))
     harness.turn()
@@ -572,9 +535,6 @@ def test_requested_frame_and_callback_rescheduling_are_on_demand():
 
 
 def test_shutdown_releases_app_backend_references():
-    from quippy import App
-    from quippy.testing import TestHarness
-
     harness = TestHarness(App(_color_root([])))
     app = harness.app
     platform = harness.platform

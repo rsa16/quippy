@@ -11,11 +11,11 @@ Usage:
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass
 
-from .geometry import Offset, _finite, _non_negative
+from ._validation import finite, non_negative
+from .geometry import Offset
 
 
 class Style:
@@ -28,6 +28,8 @@ class Style:
 
 @dataclass(frozen=True, slots=True)
 class Color:
+    """An immutable linear sRGB color with channels in the range [0, 1]."""
+
     r: float
     g: float
     b: float
@@ -35,7 +37,7 @@ class Color:
 
     def __post_init__(self) -> None:
         for name in ("r", "g", "b", "a"):
-            value = _finite(getattr(self, name), name)
+            value = finite(getattr(self, name), name)
             if not 0.0 <= value <= 1.0:
                 raise ValueError(f"color channel {name} must be in [0, 1]")
             object.__setattr__(self, name, value)
@@ -59,11 +61,13 @@ class Color:
 
 @dataclass(frozen=True, slots=True)
 class Border:
+    """A positive-width border stroke in a single color."""
+
     width: float
     color: Color
 
     def __post_init__(self) -> None:
-        width = _finite(self.width, "width")
+        width = finite(self.width, "width")
         if width <= 0.0:
             raise ValueError("border width must be positive")
         if not isinstance(self.color, Color):
@@ -74,6 +78,8 @@ class Border:
 
 @dataclass(frozen=True, slots=True)
 class Shadow:
+    """A non-negative blur radius, offset, and color for a drop shadow."""
+
     offset: Offset
     blur: float
     color: Color
@@ -84,7 +90,7 @@ class Shadow:
         if not isinstance(self.color, Color):
             raise TypeError("shadow color must be a Color")
 
-        object.__setattr__(self, "blur", _non_negative(self.blur, "blur"))
+        object.__setattr__(self, "blur", non_negative(self.blur, "blur"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,23 +110,27 @@ class SurfaceStyle(Style):
         if self.shadow is not None and not isinstance(self.shadow, Shadow):
             raise TypeError("shadow must be a Shadow or None")
 
-        radius = _finite(self.radius, "radius")
-        if radius < 0.0 or not math.isfinite(radius):
-            raise ValueError("radius must be finite and non-negative")
-
+        radius = non_negative(self.radius, "radius")
         object.__setattr__(self, "radius", radius)
 
     def copy(self, **kwargs: object) -> SurfaceStyle:
         """Make a copy with the given fields changed."""
-        fields = {
-            "fill": self.fill,
-            "border": self.border,
-            "radius": self.radius,
-            "shadow": self.shadow,
-        }
-        unknown = set(kwargs) - set(fields)
+        unknown = set(kwargs) - {"fill", "border", "radius", "shadow"}
         if unknown:
             raise TypeError(f"unknown style fields: {', '.join(sorted(unknown))}")
 
-        fields.update(kwargs)
-        return SurfaceStyle(**fields)
+        fill = kwargs.get("fill", self.fill)
+        border = kwargs.get("border", self.border)
+        radius = kwargs.get("radius", self.radius)
+        shadow = kwargs.get("shadow", self.shadow)
+
+        if fill is not None and not isinstance(fill, Color):
+            raise TypeError("fill must be a Color or None")
+        if border is not None and not isinstance(border, Border):
+            raise TypeError("border must be a Border or None")
+        if shadow is not None and not isinstance(shadow, Shadow):
+            raise TypeError("shadow must be a Shadow or None")
+        if isinstance(radius, bool) or not isinstance(radius, (int, float)):
+            raise TypeError("radius must be a number")
+
+        return SurfaceStyle(fill=fill, border=border, radius=radius, shadow=shadow)

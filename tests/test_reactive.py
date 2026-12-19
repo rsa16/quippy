@@ -1,15 +1,31 @@
 """Reactive core semantics tests."""
 
 import math
+import subprocess
+import sys
+import threading
 
 import pytest
+
+from quippy import (
+    App,
+    Box,
+    Composite,
+    Computed,
+    Effect,
+    Signal,
+    State,
+    batch,
+    flush_effects,
+    has_pending_effects,
+    untrack,
+)
+from quippy.testing import TestHarness
 
 pytestmark = pytest.mark.harness
 
 
 def test_signal_identity_and_equality_ignore_equal_writes():
-    from quippy import Effect, Signal, flush_effects
-
     runs = []
     signal = Signal(1)
     effect = Effect(lambda: runs.append(signal.value))
@@ -31,8 +47,6 @@ def test_signal_identity_and_equality_ignore_equal_writes():
 
 
 def test_signal_custom_equals_handles_nan_and_array_like_values():
-    from quippy import Effect, Signal, flush_effects
-
     def nan_equals(a, b):
         both_nan = isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b)
         return both_nan or a == b
@@ -76,8 +90,6 @@ def test_signal_custom_equals_handles_nan_and_array_like_values():
 
 
 def test_signal_set_only_queues_effects_and_never_runs_them():
-    from quippy import Effect, Signal, flush_effects
-
     runs = []
     signal = Signal(0)
     effect = Effect(lambda: runs.append(signal.value))
@@ -93,8 +105,6 @@ def test_signal_set_only_queues_effects_and_never_runs_them():
 
 
 def test_computed_is_lazy_cached_and_recomputes_after_invalidation():
-    from quippy import Computed, Signal
-
     computes = []
     signal = Signal(2)
 
@@ -121,8 +131,6 @@ def test_computed_is_lazy_cached_and_recomputes_after_invalidation():
 
 
 def test_computed_propagates_invalidation_through_chains_to_subscribers():
-    from quippy import Computed, Effect, Signal, flush_effects
-
     signal = Signal(1)
     first = Computed(lambda: signal.value + 1)
     second = Computed(lambda: first.value * 2)
@@ -141,8 +149,6 @@ def test_computed_propagates_invalidation_through_chains_to_subscribers():
 
 
 def test_computed_over_invalidates_when_recomputed_value_is_equal():
-    from quippy import Computed, Effect, Signal, flush_effects
-
     signal = Signal(2)
     computed = Computed(lambda: signal.value % 2)
     runs = []
@@ -157,8 +163,6 @@ def test_computed_over_invalidates_when_recomputed_value_is_equal():
 
 
 def test_computed_reentrant_read_raises_clear_runtime_error():
-    from quippy import Computed
-
     computed = None
 
     def derive():
@@ -167,12 +171,10 @@ def test_computed_reentrant_read_raises_clear_runtime_error():
 
     computed = Computed(derive)
     with pytest.raises(RuntimeError, match="re-entrant read"):
-        computed.value
+        _ = computed.value
 
 
 def test_computed_throwing_compute_propagates_without_caching_and_stays_dirty():
-    from quippy import Computed, Signal
-
     signal = Signal(5)
     attempts = 0
 
@@ -185,7 +187,7 @@ def test_computed_throwing_compute_propagates_without_caching_and_stays_dirty():
 
     computed = Computed(derive)
     with pytest.raises(ValueError, match="boom"):
-        computed.value
+        _ = computed.value
     assert attempts == 1
 
     assert computed.value == 10
@@ -195,8 +197,6 @@ def test_computed_throwing_compute_propagates_without_caching_and_stays_dirty():
 
 
 def test_effect_clears_and_retracks_dependencies_each_run():
-    from quippy import Effect, Signal, flush_effects
-
     first = Signal(0)
     second = Signal(0)
     use_first = True
@@ -231,8 +231,6 @@ def test_effect_clears_and_retracks_dependencies_each_run():
 
 
 def test_effect_is_deduped_and_fifo_ordered_per_flush():
-    from quippy import Effect, Signal, flush_effects
-
     shared = Signal(0)
     other = Signal(0)
     log = []
@@ -264,8 +262,6 @@ def test_effect_is_deduped_and_fifo_ordered_per_flush():
 
 
 def test_effect_dispose_is_idempotent_removes_from_queue_and_unsubscribes():
-    from quippy import Effect, Signal, flush_effects, has_pending_effects
-
     signal = Signal(0)
     runs = []
     effect = Effect(lambda: runs.append(signal.value))
@@ -286,8 +282,6 @@ def test_effect_dispose_is_idempotent_removes_from_queue_and_unsubscribes():
 
 
 def test_untrack_suppresses_subscription_only_for_dynamic_extent():
-    from quippy import Effect, Signal, flush_effects, untrack
-
     suppressed = Signal(0)
     tracked = Signal(0)
     runs = []
@@ -312,8 +306,6 @@ def test_untrack_suppresses_subscription_only_for_dynamic_extent():
 
 
 def test_batch_nests_and_flushes_only_at_outermost_exit():
-    from quippy import Effect, Signal, batch, flush_effects
-
     signal = Signal(0)
     runs = []
     effect = Effect(lambda: runs.append(signal.value))
@@ -331,17 +323,14 @@ def test_batch_nests_and_flushes_only_at_outermost_exit():
 
 
 def test_batch_flushes_in_finally_when_body_raises():
-    from quippy import Effect, Signal, batch, flush_effects
-
     signal = Signal(0)
     runs = []
     effect = Effect(lambda: runs.append(signal.value))
     try:
         runs.clear()
-        with pytest.raises(KeyError, match="body"):
-            with batch():
-                signal.set(1)
-                raise KeyError("body")
+        with pytest.raises(KeyError, match="body"), batch():
+            signal.set(1)
+            raise KeyError("body")
         assert runs == [1]
     finally:
         effect.dispose()
@@ -349,23 +338,20 @@ def test_batch_flushes_in_finally_when_body_raises():
 
 
 def test_batch_chains_flush_exception_to_body_exception():
-    from quippy import Effect, Signal, batch, flush_effects
-
     signal = Signal(0)
     should_fail = False
 
     def effect_fn():
         if should_fail:
             raise ValueError("flush failed")
-        signal.value
+        _ = signal.value
 
     effect = Effect(effect_fn)
     try:
         should_fail = True
-        with pytest.raises(ValueError, match="flush failed") as info:
-            with batch():
-                signal.set(1)
-                raise KeyError("body failed")
+        with pytest.raises(ValueError, match="flush failed") as info, batch():
+            signal.set(1)
+            raise KeyError("body failed")
         assert isinstance(info.value.__cause__, KeyError)
     finally:
         effect.dispose()
@@ -373,8 +359,6 @@ def test_batch_chains_flush_exception_to_body_exception():
 
 
 def test_reentrant_flush_from_inside_effect_raises():
-    from quippy import Effect, Signal, flush_effects
-
     trigger = Signal(0)
     calls = []
 
@@ -398,8 +382,6 @@ def test_reentrant_flush_from_inside_effect_raises():
 
 
 def test_flush_run_cap_raises_cycle_error_instead_of_hanging():
-    from quippy import Effect, Signal, flush_effects, has_pending_effects
-
     signal = Signal(0)
     runs = 0
 
@@ -419,11 +401,7 @@ def test_flush_run_cap_raises_cycle_error_instead_of_hanging():
         flush_effects()
 
 
-def test_signal_set_asserts_ui_thread_owner():
-    import threading
-
-    from quippy import Signal
-
+def test_signal_set_requires_ui_thread_owner():
     signal = Signal(0)
     errors = []
 
@@ -438,14 +416,11 @@ def test_signal_set_asserts_ui_thread_owner():
     thread.join()
 
     assert len(errors) == 1
-    assert isinstance(errors[0], AssertionError)
+    assert isinstance(errors[0], RuntimeError)
     assert signal.value == 0
 
 
 def test_signal_write_during_composition_build_raises_always_on():
-    from quippy import App, Box, Composite, Signal, State
-    from quippy.testing import TestHarness
-
     class BadCompose(Composite):
         def create_state(self):
             state = State()
@@ -461,8 +436,6 @@ def test_signal_write_during_composition_build_raises_always_on():
 
 
 def test_computed_dispose_is_idempotent_unsubscribes_and_prevents_reads():
-    from quippy import Computed, Effect, Signal, flush_effects
-
     signal = Signal(1)
     computes = []
 
@@ -487,16 +460,13 @@ def test_computed_dispose_is_idempotent_unsubscribes_and_prevents_reads():
         assert computes == [1]
 
         with pytest.raises(RuntimeError, match="disposed"):
-            computed.value
+            _ = computed.value
     finally:
         effect.dispose()
         flush_effects()
 
 
 def test_signal_owner_thread_is_main_thread_not_import_thread():
-    import subprocess
-    import sys
-
     script = """
 import threading
 
@@ -519,9 +489,6 @@ assert signal.value == 1
 
 
 def test_state_disposes_owned_effect_through_test_harness_shutdown():
-    from quippy import App, Box, Composite, Signal, State, flush_effects
-    from quippy.testing import TestHarness
-
     runs = []
     signals = []
 

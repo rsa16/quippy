@@ -1,16 +1,31 @@
 """Tests for component state, lifecycle hooks, leaf signals, and semantics."""
 
+import contextlib
 from dataclasses import FrozenInstanceError, dataclass
 
 import pytest
+
+from quippy import (
+    App,
+    Box,
+    Composite,
+    Leaf,
+    Semantics,
+    SemanticsNode,
+    SemanticsRole,
+    SemanticsTree,
+    Signal,
+    State,
+    Style,
+    flush_effects,
+)
+from quippy.geometry import Size
+from quippy.testing import TestHarness
 
 pytestmark = pytest.mark.harness
 
 
 def test_state_is_created_once_survives_prop_updates_and_disposes_tracked_effects():
-    from quippy import App, Box, Composite, Signal, State, flush_effects
-    from quippy.testing import TestHarness
-
     create_count = 0
     child_states = []
     child_signals = []
@@ -39,7 +54,6 @@ def test_state_is_created_once_survives_prop_updates_and_disposes_tracked_effect
             yield Box()
 
         def on_update(self, prev):
-
             if prev.label != self.label:
                 child_states[-1].counter.set(child_states[-1].counter.value + 1)
 
@@ -88,9 +102,6 @@ def test_state_is_created_once_survives_prop_updates_and_disposes_tracked_effect
 
 
 def test_type_replacement_and_removal_dispose_state_and_tracked_effects():
-    from quippy import App, Box, Composite, Signal, State, flush_effects
-    from quippy.testing import TestHarness
-
     disposed = []
     signals = []
     effect_runs = []
@@ -179,10 +190,6 @@ def test_type_replacement_and_removal_dispose_state_and_tracked_effects():
 
 
 def test_lifecycle_order_mount_update_unmount_and_hook_writes():
-    from quippy import App, Box, Composite, Leaf, Signal, State
-    from quippy.geometry import Size
-    from quippy.testing import TestHarness
-
     log = []
     parent_signals = []
     effect_runs = []
@@ -290,9 +297,6 @@ def test_lifecycle_order_mount_update_unmount_and_hook_writes():
 
 
 def test_hook_exceptions_are_fatal_but_teardown_and_disposal_complete():
-    from quippy import App, Box, Composite, Signal, State, flush_effects
-    from quippy.testing import TestHarness
-
     disposed = []
     unmount_runs = []
     child_signals = []
@@ -353,10 +357,8 @@ def test_hook_exceptions_are_fatal_but_teardown_and_disposal_complete():
         flush_effects()
         assert unmount_runs == before
     finally:
-        try:
+        with contextlib.suppress(RuntimeError):
             harness.close()
-        except RuntimeError:
-            pass
 
     # Failing on_mount still disposes the whole partially mounted tree.
     mount_disposed = []
@@ -419,9 +421,6 @@ def test_hook_exceptions_are_fatal_but_teardown_and_disposal_complete():
 
 
 def test_leaf_rejects_signal_values_at_construction():
-    from quippy import Box, Leaf, Signal
-    from quippy.geometry import Size
-
     @dataclass(frozen=True, slots=True)
     class Label(Leaf):
         text: str = ""
@@ -442,9 +441,6 @@ def test_leaf_rejects_signal_values_at_construction():
 
 
 def test_semantics_value_and_parallel_tree_prune_and_snapshot():
-    from quippy import App, Box, Semantics, SemanticsRole
-    from quippy.testing import TestHarness
-
     semantics = Semantics(
         role=SemanticsRole.BUTTON,
         label="Play",
@@ -499,8 +495,6 @@ def test_semantics_value_and_parallel_tree_prune_and_snapshot():
         assert [child.label for child in group.children] == ["Hello", "Logo"]
         assert group.children[1].selected is True
 
-        from quippy import SemanticsNode, SemanticsTree
-
         with pytest.raises(TypeError):
             SemanticsNode(role="button")
 
@@ -514,9 +508,6 @@ def test_semantics_value_and_parallel_tree_prune_and_snapshot():
 
 
 def test_composite_base_field_change_installs_new_spec_without_layout():
-    from quippy import App, Box, Composite, Signal, State
-    from quippy.testing import TestHarness
-
     signals = []
 
     class Child(Composite):
@@ -562,10 +553,6 @@ def test_composite_base_field_change_installs_new_spec_without_layout():
 
 
 def test_measure_affecting_style_projection_relayouts_only_for_projection_change():
-    from quippy import App, Composite, Leaf, Signal, State, Style
-    from quippy.geometry import Size
-    from quippy.testing import TestHarness
-
     @dataclass(frozen=True, slots=True)
     class MetricStyle(Style):
         size: float = 1.0
@@ -618,9 +605,6 @@ def test_measure_affecting_style_projection_relayouts_only_for_projection_change
 
 
 def test_semantics_only_change_marks_semantics_and_paint_with_zero_layout_passes():
-    from quippy import App, Box, Composite, Semantics, SemanticsRole, Signal, State
-    from quippy.testing import TestHarness
-
     signals = []
 
     class Root(Composite):

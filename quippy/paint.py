@@ -14,8 +14,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .geometry import Rect, _finite, _non_negative
+from ._validation import finite, non_negative
+from .geometry import Rect
 from .style import Color
+
+_OPAQUE_BLACK = Color(0.0, 0.0, 0.0, 1.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +31,7 @@ class Fill:
 
     rect: Rect
     radius: float = 0.0
-    color: Color = Color(0.0, 0.0, 0.0, 1.0)
+    color: Color = _OPAQUE_BLACK
     clip: Rect | None = None
     opacity: float = 1.0
     transform: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0)
@@ -41,20 +44,20 @@ class Fill:
         if self.clip is not None and not isinstance(self.clip, Rect):
             raise TypeError("fill clip must be a Rect or None")
 
-        radius = _non_negative(self.radius, "radius")
-        opacity = _finite(self.opacity, "opacity")
+        radius = non_negative(self.radius, "radius")
+        opacity = finite(self.opacity, "opacity")
         if not 0.0 <= opacity <= 1.0:
             raise ValueError("fill opacity must be in [0, 1]")
         if not isinstance(self.transform, tuple) or len(self.transform) != 4:
             raise TypeError("fill transform must be a 4-tuple")
 
-        scale_x = _finite(self.transform[0], "transform scale_x")
-        scale_y = _finite(self.transform[1], "transform scale_y")
+        scale_x = finite(self.transform[0], "transform scale_x")
+        scale_y = finite(self.transform[1], "transform scale_y")
         if scale_x <= 0.0 or scale_y <= 0.0:
             raise ValueError("transform scales must be positive")
 
-        translate_x = _finite(self.transform[2], "transform translate_x")
-        translate_y = _finite(self.transform[3], "transform translate_y")
+        translate_x = finite(self.transform[2], "transform translate_x")
+        translate_y = finite(self.transform[3], "transform translate_y")
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "opacity", opacity)
         object.__setattr__(

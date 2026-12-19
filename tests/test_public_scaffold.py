@@ -2,29 +2,28 @@
 
 import pytest
 
+import quippy
+import quippy.testing
+from quippy import (
+    App,
+    Box,
+    Color,
+    Composite,
+    Effect,
+    Fill,
+    Layout,
+    Leaf,
+    Signal,
+    State,
+    SurfaceStyle,
+    Widget,
+)
+from quippy.geometry import Alignment, BoxConstraints, Offset, Rect, Size
+
 pytestmark = pytest.mark.harness
 
 
 def test_public_exports_and_app_seams():
-    import quippy
-    import quippy.testing
-
-    from quippy import (
-        App,
-        Box,
-        Color,
-        Composite,
-        Effect,
-        Fill,
-        Layout,
-        Leaf,
-        Signal,
-        State,
-        SurfaceStyle,
-        Widget,
-    )
-    from quippy.geometry import Alignment, BoxConstraints, Offset, Rect, Size
-
     assert all(
         value is not None
         for value in (
@@ -64,9 +63,6 @@ def test_public_exports_and_app_seams():
 
 
 def test_geometry_and_style_basics_are_validated_values():
-    from quippy import Box, Color, SurfaceStyle
-    from quippy.geometry import Alignment, BoxConstraints, Offset, Rect, Size
-
     size = Size(10, 20)
     offset = Offset(1, 2)
     rect = Rect(1, 2, 10, 20)
@@ -103,8 +99,6 @@ def test_geometry_and_style_basics_are_validated_values():
         Size(float("inf"), 0)
     with pytest.raises(ValueError):
         Rect(0, 0, -1, 0)
-
-    from quippy import Fill
 
     with pytest.raises(ValueError):
         Fill(Rect(0, 0, 10, 10), radius=-1)

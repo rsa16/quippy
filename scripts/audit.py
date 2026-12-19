@@ -25,6 +25,7 @@ KNOWN_SEVERITIES = {"CRITICAL", "HIGH", "MODERATE", "MEDIUM", "LOW"}
 
 
 def load_exceptions() -> dict[str, dict[str, str]]:
+    """Load accepted advisory exceptions keyed by vulnerability id."""
     if not EXCEPTIONS_FILE.exists():
         return {}
     data = tomllib.loads(EXCEPTIONS_FILE.read_text())
@@ -42,6 +43,7 @@ def load_exceptions() -> dict[str, dict[str, str]]:
 
 
 def export_runtime_requirements() -> str:
+    """Export locked runtime requirements from uv.lock."""
     result = subprocess.run(
         [
             "uv",
@@ -63,6 +65,7 @@ def export_runtime_requirements() -> str:
 
 
 def run_pip_audit(requirements: str) -> list[dict[str, Any]]:
+    """Run pip-audit on exported requirements and return reported dependencies."""
     with tempfile.NamedTemporaryFile("w", suffix=".txt") as handle:
         handle.write(requirements)
         handle.flush()
@@ -93,6 +96,7 @@ def run_pip_audit(requirements: str) -> list[dict[str, Any]]:
 
 
 def fetch_severity(vuln: dict[str, Any]) -> str:
+    """Resolve an advisory's severity through OSV, failing closed as UNKNOWN."""
     ids = [str(vuln.get("id", ""))]
     ids.extend(str(alias) for alias in vuln.get("aliases", []))
     ids = [identifier for identifier in ids if identifier]
@@ -115,6 +119,7 @@ def fetch_severity(vuln: dict[str, Any]) -> str:
 
 
 def main() -> int:
+    """Run the dependency audit and return the process exit code."""
     exceptions = load_exceptions()
     dependencies = run_pip_audit(export_runtime_requirements())
     blocking: list[str] = []
