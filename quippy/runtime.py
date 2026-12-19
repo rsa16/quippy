@@ -13,7 +13,6 @@ Usage:
 
 from __future__ import annotations
 
-import dataclasses
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,6 +22,7 @@ from typing import Any
 
 from ._errors import ErrorCollector
 from ._layout import LayoutPass
+from ._reconcile import DirtyEffects, classify_widget_change
 from ._threading import require_ui_thread
 from .geometry import BoxConstraints, Direction, Offset, Rect, Size
 from .paint import Fill
@@ -34,10 +34,9 @@ from .reactive import (
     hook_scope,
     layout_scope,
     paint_scope,
-    values_equal,
 )
 from .semantics import SemanticsNode, SemanticsTree
-from .style import Style, SurfaceStyle
+from .style import SurfaceStyle
 from .widget import Box, Composite, Layout, Leaf, State, Widget, consume_composition
 
 
@@ -114,84 +113,12 @@ class _Node:
         self.disposed = False
 
 
-_BASE_FIELDS = ("modifiers", "behaviors", "style", "hit_slop", "semantics")
-
-
-def _fields_equal(old: Any, new: Any, *, exclude: tuple[str, ...] = ()) -> bool:
-    if not dataclasses.is_dataclass(new):
-        return True
-
-    for item in dataclasses.fields(new):
-        if item.name in exclude:
-            continue
-        if not values_equal(getattr(old, item.name), getattr(new, item.name)):
-            return False
-
-    return True
-
-
 def _cleanup_with_note(error: BaseException, cleanup: Callable[[], Any]) -> None:
     try:
         cleanup()
     except BaseException as cleanup_error:
         if hasattr(error, "add_note"):
             error.add_note(f"teardown error: {cleanup_error!r}")
-
-
-def _style_measure_projection(style: Any) -> Any:
-    if isinstance(style, Style):
-        return style.measure_projection()
-
-    return None
-
-
-def _change_flags(
-    old: Any,
-    new: Any,
-    *,
-    include: tuple[str, ...] | None = None,
-    exclude: tuple[str, ...] = (),
-) -> tuple[bool, bool, bool, bool]:
-    """Return which parts need layout, paint, semantics, or dispatch work."""
-    if not dataclasses.is_dataclass(new):
-        return False, False, False, False
-
-    layout = False
-    paint = False
-    semantics = False
-    dispatch = False
-    included = None if include is None else set(include)
-
-    for item in dataclasses.fields(new):
-        if included is not None and item.name not in included:
-            continue
-
-        if item.name in exclude:
-            continue
-
-        old_value = getattr(old, item.name)
-        new_value = getattr(new, item.name)
-
-        if values_equal(old_value, new_value):
-            continue
-
-        if item.name == "semantics":
-            semantics = True
-            paint = True
-        elif item.name in ("behaviors", "hit_slop"):
-            dispatch = True
-        elif item.name == "style":
-            paint = True
-            if not values_equal(
-                _style_measure_projection(old_value),
-                _style_measure_projection(new_value),
-            ):
-                layout = True
-        else:
-            layout = True
-            paint = True
-
-    return layout, paint, semantics, dispatch
 
 
 class Runtime:
@@ -403,22 +330,20 @@ class Runtime:
 
         if isinstance(new_widget, Composite):
             assert isinstance(old_widget, Composite)
-            prop_changed = not _fields_equal(old_widget, new_widget, exclude=_BASE_FIELDS)
-            flags = _change_flags(old_widget, new_widget, include=_BASE_FIELDS)
-            base_changed = any(flags)
+            change = classify_widget_change(old_widget, new_widget)
 
-            if not prop_changed and not base_changed:
+            if not change.props_changed and not change.effects:
                 return node
 
             node.widget = new_widget
 
-            if prop_changed:
+            if change.props_changed:
                 with hook_scope():
                     new_widget.on_update(old_widget)
 
-            self._apply_change_flags(node, flags)
+            self._apply_effects(node, change.effects)
 
-            if prop_changed:
+            if change.props_changed:
                 assert node.composition_effect is not None
                 node.composition_effect.run()
 
@@ -426,9 +351,9 @@ class Runtime:
 
         if isinstance(new_widget, Layout):
             assert isinstance(old_widget, Layout)
-            flags = _change_flags(old_widget, new_widget, exclude=("children",))
+            change = classify_widget_change(old_widget, new_widget)
             node.widget = new_widget
-            self._apply_change_flags(node, flags)
+            self._apply_effects(node, change.effects)
 
             old_count = len(node.children)
             new_children = new_widget.children
@@ -459,24 +384,22 @@ class Runtime:
 
         assert isinstance(new_widget, Leaf)
         assert isinstance(old_widget, Leaf)
-        flags = _change_flags(old_widget, new_widget)
+        change = classify_widget_change(old_widget, new_widget)
         node.widget = new_widget
-        self._apply_change_flags(node, flags)
+        self._apply_effects(node, change.effects)
 
         return node
 
-    def _apply_change_flags(self, node: _Node, flags: tuple[bool, bool, bool, bool]) -> None:
-        layout_changed, paint_changed, semantics_changed, dispatch_changed = flags
-
-        if layout_changed:
+    def _apply_effects(self, node: _Node, effects: DirtyEffects) -> None:
+        if effects.layout:
             self._mark_layout(node)
-        elif paint_changed:
+        elif effects.paint:
             self._mark_paint(node)
 
-        if semantics_changed:
+        if effects.semantics:
             self._mark_semantics(node)
 
-        if dispatch_changed:
+        if effects.dispatch:
             self._mark_dispatch(node)
 
     # Dirty flags are global for this milestone; node arguments keep the call sites stable.
