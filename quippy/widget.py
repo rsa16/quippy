@@ -18,11 +18,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, fields
-from typing import Any
+from typing import Any, Protocol
 
 from ._threading import require_ui_thread
 from ._validation import finite
-from .geometry import Alignment, BoxConstraints, LayoutError, Offset, Size
+from .geometry import Alignment, BoxConstraints, Direction, Offset, Size
 from .reactive import Effect, Signal
 from .semantics import Semantics
 from .style import Style, SurfaceStyle
@@ -133,63 +133,58 @@ class Composite(Widget):
         """
 
 
+class MeasureSession(Protocol):
+    """Operations used while measuring a node."""
+
+    @property
+    def children(self) -> tuple[Any, ...]: ...
+
+    def measure(self, child: Any, constraints: BoxConstraints) -> Size: ...
+
+    def place(self, child: Any, offset: Offset) -> None: ...
+
+    def intrinsic_width(self, child: Any, height: float, *, minimum: bool) -> float: ...
+
+    def intrinsic_height(self, child: Any, width: float, *, minimum: bool) -> float: ...
+
+
 class MeasureContext:
     """The layout API used to measure and place each child once."""
 
     def __init__(
         self,
-        runtime: Any,
-        node: Any,
+        session: MeasureSession,
         constraints: BoxConstraints,
         *,
         text_measurer: Any,
-        direction: Any,
+        direction: Direction,
     ) -> None:
-        self._runtime = runtime
-        self._node = node
+        self._session = session
         self.constraints = constraints
         self.text_measurer = text_measurer
         self.direction = direction
-        self._measured: set[int] = set()
-        self._placed: set[int] = set()
 
     @property
     def children(self) -> tuple[Any, ...]:
-        return tuple(self._node.children)
+        return self._session.children
 
     def measure(self, child: Any, constraints: BoxConstraints) -> Size:
-        if not any(child is item for item in self._node.children):
-            raise LayoutError("measure called for a non-child node")
-        key = id(child)
-        if key in self._measured:
-            raise LayoutError("child measured more than once in one layout pass")
+        return self._session.measure(child, constraints)
 
-        self._measured.add(key)
-        return self._runtime._measure_node(child, constraints)
-
-    def place(self, child: Any, offset: Any) -> None:
-        if not any(child is item for item in self._node.children):
-            raise LayoutError("place called for a non-child node")
-        key = id(child)
-        if key not in self._measured:
-            raise LayoutError("place called before measure")
-        if key in self._placed:
-            raise LayoutError("child placed more than once in one layout pass")
-
-        self._placed.add(key)
-        child.offset = offset
+    def place(self, child: Any, offset: Offset) -> None:
+        self._session.place(child, offset)
 
     def min_intrinsic_width(self, child: Any, height: float = 0.0) -> float:
-        return self._runtime._intrinsic_width(child, height, minimum=True)
+        return self._session.intrinsic_width(child, height, minimum=True)
 
     def max_intrinsic_width(self, child: Any, height: float = 0.0) -> float:
-        return self._runtime._intrinsic_width(child, height, minimum=False)
+        return self._session.intrinsic_width(child, height, minimum=False)
 
     def min_intrinsic_height(self, child: Any, width: float = 0.0) -> float:
-        return self._runtime._intrinsic_height(child, width, minimum=True)
+        return self._session.intrinsic_height(child, width, minimum=True)
 
     def max_intrinsic_height(self, child: Any, width: float = 0.0) -> float:
-        return self._runtime._intrinsic_height(child, width, minimum=False)
+        return self._session.intrinsic_height(child, width, minimum=False)
 
 
 @dataclass(frozen=True, slots=True, init=False)

@@ -22,8 +22,9 @@ from functools import partial
 from typing import Any
 
 from ._errors import ErrorCollector
+from ._layout import LayoutPass
 from ._threading import require_ui_thread
-from .geometry import BoxConstraints, Direction, LayoutError, Offset, Rect, Size
+from .geometry import BoxConstraints, Direction, Offset, Rect, Size
 from .paint import Fill
 from .reactive import (
     Effect,
@@ -37,7 +38,7 @@ from .reactive import (
 )
 from .semantics import SemanticsNode, SemanticsTree
 from .style import Style, SurfaceStyle
-from .widget import Box, Composite, Layout, Leaf, MeasureContext, State, Widget, consume_composition
+from .widget import Box, Composite, Layout, Leaf, State, Widget, consume_composition
 
 
 class RenderOutcome(Enum):
@@ -504,50 +505,8 @@ class Runtime:
         if self.root is not None:
             self._mark_layout(self.root)
 
-    def _measure_node(self, node: _Node, constraints: BoxConstraints) -> Size:
-        node.constraints = constraints
-        if isinstance(node.widget, Composite):
-            if not node.children:
-                raise LayoutError("Composite node has no composed child")
-
-            child = node.children[0]
-            child.offset = Offset()
-            size = self._measure_node(child, constraints)
-            node.size = size
-            return size
-
+    def _record_measure(self) -> None:
         self.counters.measure_calls += 1
-        ctx = MeasureContext(
-            self,
-            node,
-            constraints,
-            text_measurer=self.text_measurer,
-            direction=self.direction,
-        )
-        if isinstance(node.widget, Layout):
-            size = node.widget.measure_policy(ctx)
-
-            if not isinstance(size, Size):
-                raise LayoutError("Layout.measure_policy must return a Size")
-
-            for child in node.children:
-                key = id(child)
-
-                if key not in ctx._measured:
-                    raise LayoutError("Layout left a child unmeasured")
-
-                if key not in ctx._placed:
-                    raise LayoutError("Layout left a child unplaced")
-
-        else:
-            assert isinstance(node.widget, Leaf)
-            size = node.widget.measure(ctx)
-
-            if not isinstance(size, Size):
-                raise LayoutError("Leaf.measure must return a Size")
-
-        node.size = size
-        return size
 
     def invalidate_paint(self) -> None:
         """Mark committed output paint-dirty without invalidating layout."""
@@ -561,18 +520,15 @@ class Runtime:
 
         self.counters.layout_passes += 1
         constraints = BoxConstraints.tight(self.viewport_size.width, self.viewport_size.height)
-        self.root.offset = Offset()
+        layout_pass = LayoutPass(
+            text_measurer=self.text_measurer,
+            direction=self.direction,
+            record_measure=self._record_measure,
+        )
         with layout_scope():
-            self._measure_node(self.root, constraints)
+            layout_pass.layout(self.root, constraints)
 
         self._semantics_dirty = True
-
-    # Intrinsics fall back to the last measured size until layout protocols need true queries.
-    def _intrinsic_width(self, node: _Node, height: float, *, minimum: bool) -> float:
-        return node.size.width
-
-    def _intrinsic_height(self, node: _Node, width: float, *, minimum: bool) -> float:
-        return node.size.height
 
     def paint(self) -> tuple[Any, ...]:
         """Create and save a display list for the current layout."""
