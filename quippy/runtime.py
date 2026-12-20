@@ -13,13 +13,13 @@ Usage:
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from ._layout import LayoutPass
 from ._reconcile import DirtyEffects, Node, Reconciler
+from ._scheduling import FrameCallback, FrameScheduling
 from ._threading import require_ui_thread
 from .geometry import BoxConstraints, Direction, Offset, Rect, Size
 from .paint import Fill
@@ -106,10 +106,7 @@ class Runtime:
         self._semantics_dirty = True
         self._dispatch_dirty = False
         self._semantics: SemanticsTree | None = None
-        self._frame_requested = False
-        self._frame_deadline: float | None = None
-        self._frame_callback: Any = None
-        self._last_frame_time: float | None = None
+        self._scheduling = FrameScheduling(self._now)
 
     @property
     def root(self) -> Node | None:
@@ -137,10 +134,7 @@ class Runtime:
     def unmount(self) -> None:
         """Remove the mounted tree and dispose its effects and state."""
         require_ui_thread()
-        self._frame_requested = False
-        self._frame_deadline = None
-        self._frame_callback = None
-        self._last_frame_time = None
+        self._scheduling.reset()
 
         try:
             self._reconciler.unmount()
@@ -262,45 +256,30 @@ class Runtime:
 
         return float(monotonic()) if callable(monotonic) else 0.0
 
-    @staticmethod
-    def _validate_deadline(deadline: float) -> float:
-        if isinstance(deadline, bool) or not isinstance(deadline, (int, float)):
-            raise TypeError("frame deadline must be a number or None")
-        value = float(deadline)
-        if not math.isfinite(value):
-            raise ValueError("frame deadline must be finite")
-
-        return value
-
     @property
     def nearest_deadline(self) -> float | None:
         require_ui_thread()
-        return self._frame_deadline
+        return self._scheduling.nearest_deadline
 
     def request_frame(self) -> None:
         """Request one on-demand frame on the next turn."""
         require_ui_thread()
-        self._frame_requested = True
+        self._scheduling.request_frame()
 
     def schedule_frame(self, deadline: float | None) -> None:
         """Schedule the next frame deadline on the backend monotonic clock."""
         require_ui_thread()
-        self._frame_deadline = None if deadline is None else self._validate_deadline(deadline)
+        self._scheduling.schedule_frame(deadline)
 
-    def set_frame_callback(self, callback: Any) -> None:
+    def set_frame_callback(self, callback: FrameCallback | None) -> None:
         """Register at most one frame callback invoked before the reactive flush."""
         require_ui_thread()
-        if callback is not None and not callable(callback):
-            raise TypeError("frame callback must be callable or None")
-        self._frame_callback = callback
+        self._scheduling.set_frame_callback(callback)
 
     def frame_due(self) -> bool:
         require_ui_thread()
-        if self._layout_dirty or self._paint_dirty or has_pending_effects():
-            return True
-        if self._frame_requested:
-            return True
-        return self._frame_deadline is not None and self._now() >= self._frame_deadline
+        work_pending = self._layout_dirty or self._paint_dirty or has_pending_effects()
+        return self._scheduling.is_due(work_pending=work_pending)
 
     def commit_boundary(self) -> None:
         """Apply queued signal changes at an event or callback boundary."""
@@ -317,20 +296,6 @@ class Runtime:
         except BaseException as error:
             self._reconciler.abort_mount(error)
             raise
-
-    def _advance_frame_clock(self) -> None:
-        now = self._now()
-        callback = self._frame_callback
-        if callback is not None:
-            last = self._last_frame_time
-            delta = 0.0 if last is None else max(0.0, now - last)
-            self._last_frame_time = now
-            next_deadline = callback(now, delta)
-            self._frame_deadline = (
-                None if next_deadline is None else self._validate_deadline(next_deadline)
-            )
-        elif self._frame_deadline is not None and now >= self._frame_deadline:
-            self._frame_deadline = None
 
     def _paint_and_present(self) -> None:
         if not self._paint_dirty:
@@ -362,9 +327,8 @@ class Runtime:
         pending so the next turn retries.
         """
         require_ui_thread()
-        requested = self._frame_requested
-        self._frame_requested = False
-        self._advance_frame_clock()
+        requested = self._scheduling.take_requested()
+        self._scheduling.advance()
 
         flush_effects()
         self._flush_mounts()
