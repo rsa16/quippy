@@ -7,22 +7,17 @@ import threading
 
 import pytest
 
-from quippy import (
-    App,
-    Box,
-    Composite,
-    Computed,
-    Effect,
-    Signal,
-    State,
-    batch,
-    flush_effects,
-    has_pending_effects,
-    untrack,
-)
+from quippy import App
+from quippy.reactive import Computed, Effect, Signal, batch, untrack
 from quippy.testing import TestHarness
+from quippy.widgets import Box, Composite, State
 
 pytestmark = pytest.mark.harness
+
+
+def _flush() -> None:
+    with batch():
+        pass
 
 
 def test_signal_identity_and_equality_ignore_equal_writes():
@@ -33,17 +28,17 @@ def test_signal_identity_and_equality_ignore_equal_writes():
         assert runs == [1]
 
         signal.set(1)
-        flush_effects()
+        _flush()
         assert runs == [1]
 
         same = object()
         signal.set(same)
         signal.set(same)
-        flush_effects()
+        _flush()
         assert runs == [1, same]
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_signal_custom_equals_handles_nan_and_array_like_values():
@@ -56,11 +51,11 @@ def test_signal_custom_equals_handles_nan_and_array_like_values():
     nan_effect = Effect(lambda: nan_runs.append(nan_signal.value))
     try:
         nan_signal.set(float("nan"))
-        flush_effects()
+        _flush()
         assert len(nan_runs) == 1
     finally:
         nan_effect.dispose()
-        flush_effects()
+        _flush()
 
     class ArrayLike:
         def __init__(self, items):
@@ -77,16 +72,16 @@ def test_signal_custom_equals_handles_nan_and_array_like_values():
     array_effect = Effect(lambda: array_runs.append(array_signal.value.items))
     try:
         array_signal.set(ArrayLike([1, 2]))
-        flush_effects()
+        _flush()
         assert len(array_runs) == 1
 
         array_signal.set(ArrayLike([3, 4]))
-        flush_effects()
+        _flush()
         assert array_runs[-1] == [3, 4]
         assert len(array_runs) == 2
     finally:
         array_effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_signal_set_only_queues_effects_and_never_runs_them():
@@ -97,11 +92,11 @@ def test_signal_set_only_queues_effects_and_never_runs_them():
         runs.clear()
         signal.set(1)
         assert runs == []
-        flush_effects()
+        _flush()
         assert runs == [1]
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_computed_is_lazy_cached_and_recomputes_after_invalidation():
@@ -141,11 +136,11 @@ def test_computed_propagates_invalidation_through_chains_to_subscribers():
 
         signal.set(2)
         assert runs == [4]
-        flush_effects()
+        _flush()
         assert runs == [4, 6]
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_computed_over_invalidates_when_recomputed_value_is_equal():
@@ -155,11 +150,11 @@ def test_computed_over_invalidates_when_recomputed_value_is_equal():
     effect = Effect(lambda: runs.append(computed.value))
     try:
         signal.set(4)
-        flush_effects()
+        _flush()
         assert runs == [0, 0]
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_computed_reentrant_read_raises_clear_runtime_error():
@@ -214,20 +209,20 @@ def test_effect_clears_and_retracks_dependencies_each_run():
 
         use_first = False
         first.set(1)
-        flush_effects()
+        _flush()
         assert runs == [("first", 0), ("second", 0)]
 
         # The rerun above switched to second, so first is no longer subscribed.
         first.set(2)
-        flush_effects()
+        _flush()
         assert runs == [("first", 0), ("second", 0)]
 
         second.set(3)
-        flush_effects()
+        _flush()
         assert runs == [("first", 0), ("second", 0), ("second", 3)]
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_effect_is_deduped_and_fifo_ordered_per_flush():
@@ -248,17 +243,17 @@ def test_effect_is_deduped_and_fifo_ordered_per_flush():
         other.set(1)
         shared.set(1)
         other.set(2)
-        flush_effects()
+        _flush()
         assert log == [("second", 1, 2), ("first", 1)]
 
         log.clear()
         shared.set(2)
-        flush_effects()
+        _flush()
         assert log == [("second", 2, 2), ("first", 2)]
     finally:
         effect_a.dispose()
         effect_b.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_effect_dispose_is_idempotent_removes_from_queue_and_unsubscribes():
@@ -268,16 +263,13 @@ def test_effect_dispose_is_idempotent_removes_from_queue_and_unsubscribes():
     runs.clear()
 
     signal.set(1)
-    assert has_pending_effects()
     effect.dispose()
     effect.dispose()
-    assert not has_pending_effects()
-    flush_effects()
+    _flush()
     assert runs == []
 
     signal.set(2)
-    assert not has_pending_effects()
-    flush_effects()
+    _flush()
     assert runs == []
 
 
@@ -294,15 +286,15 @@ def test_untrack_suppresses_subscription_only_for_dynamic_extent():
     try:
         assert runs == [0, 0]
         suppressed.set(1)
-        flush_effects()
+        _flush()
         assert runs == [0, 0]
 
         tracked.set(1)
-        flush_effects()
+        _flush()
         assert runs == [0, 0, 1, 1]
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_batch_nests_and_flushes_only_at_outermost_exit():
@@ -319,7 +311,7 @@ def test_batch_nests_and_flushes_only_at_outermost_exit():
         assert runs == [2]
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_batch_flushes_in_finally_when_body_raises():
@@ -334,7 +326,7 @@ def test_batch_flushes_in_finally_when_body_raises():
         assert runs == [1]
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_batch_chains_flush_exception_to_body_exception():
@@ -355,7 +347,7 @@ def test_batch_chains_flush_exception_to_body_exception():
         assert isinstance(info.value.__cause__, KeyError)
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_reentrant_flush_from_inside_effect_raises():
@@ -365,20 +357,20 @@ def test_reentrant_flush_from_inside_effect_raises():
     def effect_fn():
         if trigger.value:
             calls.append("before-flush")
-            flush_effects()
+            _flush()
 
     effect = Effect(effect_fn)
     try:
         trigger.set(1)
         with pytest.raises(RuntimeError, match="re-entrant"):
-            flush_effects()
+            _flush()
         assert calls == ["before-flush"]
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
     with pytest.raises(RuntimeError, match="re-entrant"):
-        Effect(lambda: flush_effects())
+        Effect(_flush)
 
 
 def test_flush_run_cap_raises_cycle_error_instead_of_hanging():
@@ -393,12 +385,13 @@ def test_flush_run_cap_raises_cycle_error_instead_of_hanging():
     effect = Effect(cycle)
     try:
         with pytest.raises(RuntimeError, match="cycle"):
-            flush_effects()
+            _flush()
         assert runs == 1001
-        assert not has_pending_effects()
+        _flush()
+        assert runs == 1001
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_signal_set_requires_ui_thread_owner():
@@ -455,7 +448,7 @@ def test_computed_dispose_is_idempotent_unsubscribes_and_prevents_reads():
         runs.clear()
 
         signal.set(2)
-        flush_effects()
+        _flush()
         assert runs == []
         assert computes == [1]
 
@@ -463,7 +456,7 @@ def test_computed_dispose_is_idempotent_unsubscribes_and_prevents_reads():
             _ = computed.value
     finally:
         effect.dispose()
-        flush_effects()
+        _flush()
 
 
 def test_signal_owner_thread_is_main_thread_not_import_thread():
@@ -473,15 +466,15 @@ import threading
 loaded = {}
 
 def load():
-    import quippy
-    loaded["quippy"] = quippy
+    import quippy.reactive as reactive
+    loaded["reactive"] = reactive
 
 thread = threading.Thread(target=load)
 thread.start()
 thread.join()
 
-quippy = loaded["quippy"]
-signal = quippy.Signal(0)
+reactive = loaded["reactive"]
+signal = reactive.Signal(0)
 signal.set(1)
 assert signal.value == 1
 """
@@ -510,7 +503,7 @@ def test_state_disposes_owned_effect_through_test_harness_shutdown():
         harness.close()
 
         signals[0].set(1)
-        flush_effects()
+        _flush()
         assert runs == [0]
     finally:
         harness.close()

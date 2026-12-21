@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from quippy import App, Box, Color, Composite, Signal, State, SurfaceStyle
-from quippy.testing import CloseEvent, TestHarness
+from quippy import App
+from quippy.platform.events import CloseEvent
+from quippy.reactive import Signal
+from quippy.style import Color, SurfaceStyle
+from quippy.testing import TestHarness
+from quippy.widgets import Box, Composite, State
 
 pytestmark = pytest.mark.harness
 

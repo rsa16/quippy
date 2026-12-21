@@ -13,69 +13,24 @@ Usage:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from enum import Enum
 from typing import Any
 
-from .._threading import require_ui_thread
-from ..geometry import BoxConstraints, Direction, Offset, Rect, Size
-from ..paint import Fill
-from ..reactive import (
+from .._internal import (
     flush_effects,
     has_pending_effects,
     layout_scope,
     paint_scope,
+    require_ui_thread,
 )
+from ..geometry import BoxConstraints, Direction, Offset, Rect, Size
+from ..rendering import Fill, PresentOutcome, RenderOutcome
 from ..semantics import SemanticsNode, SemanticsTree
 from ..style import SurfaceStyle
-from ..widget import Box, Composite, Layout, Widget
+from ..widgets import Box, Composite, Layout, Widget
 from ._layout import LayoutPass
 from ._reconcile import DirtyEffects, Node, Reconciler
 from ._scheduling import FrameCallback, FrameScheduling
-
-
-class RenderOutcome(Enum):
-    """Whether the renderer drew the display list."""
-
-    DRAWN = "drawn"
-    SKIPPED = "skipped"
-
-
-class PresentOutcome(Enum):
-    """Whether the surface was presented or needs another paint."""
-
-    PRESENTED = "presented"
-    REPAINT_REQUESTED = "repaint_requested"
-    SKIPPED = "skipped"
-
-
-@dataclass(frozen=True, slots=True)
-class NodeSnapshot:
-    """A read-only snapshot of a mounted widget tree."""
-
-    kind: str
-    widget: Widget
-    size: Size
-    offset: Offset
-    children: tuple[NodeSnapshot, ...] = ()
-
-    @property
-    def rect(self) -> Rect:
-        return Rect(self.offset.x, self.offset.y, self.size.width, self.size.height)
-
-
-@dataclass(slots=True)
-class MutableCounters:
-    """Mutable counters for builds, layout, paint, frames, and turns."""
-
-    turns: int = 0
-    frames: int = 0
-    presents: int = 0
-    layout_passes: int = 0
-    paint_passes: int = 0
-    builds: int = 0
-    rebuilds: int = 0
-    measure_calls: int = 0
+from .snapshots import MutableCounters, NodeSnapshot
 
 
 class Runtime:

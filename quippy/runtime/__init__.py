@@ -1,21 +1,14 @@
 """Runtime package interface.
 
-Runtime orchestration lives in ``_runtime.py``. This package exposes the
+Runtime orchestration lives in ``runtime.py``. This package exposes the
 runtime types used by ``App`` and ``quippy.testing``.
 """
 
-from ._runtime import (
-    MutableCounters,
-    NodeSnapshot,
-    PresentOutcome,
-    RenderOutcome,
-    Runtime,
-)
+from .runtime import Runtime
+from .snapshots import MutableCounters, NodeSnapshot
 
 __all__ = [
     "MutableCounters",
     "NodeSnapshot",
-    "PresentOutcome",
-    "RenderOutcome",
     "Runtime",
 ]

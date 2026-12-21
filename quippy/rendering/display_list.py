@@ -5,7 +5,9 @@ reads that list and draws the frame. ``Fill`` describes a filled, rounded
 rectangle, which renderers and tests can inspect directly.
 
 Usage:
-    from quippy import Color, Fill, Rect
+    from quippy.geometry import Rect
+    from quippy.rendering import Fill
+    from quippy.style import Color
 
     command = Fill(Rect(0, 0, 100, 50), radius=4, color=Color.hex("#fff"))
 """
@@ -14,9 +16,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ._validation import finite, non_negative
-from .geometry import Rect
-from .style import Color
+from .._internal import finite, non_negative
+from ..geometry import Rect
+from ..style import Color
 
 _OPAQUE_BLACK = Color(0.0, 0.0, 0.0, 1.0)
 

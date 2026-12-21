@@ -1,0 +1,61 @@
+"""Measure and place context passed to widgets during layout."""
+
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+from ..geometry import BoxConstraints, Direction, Offset, Size
+
+
+class MeasureSession(Protocol):
+    """Operations used while measuring a node."""
+
+    @property
+    def children(self) -> tuple[Any, ...]: ...
+
+    def measure(self, child: Any, constraints: BoxConstraints) -> Size: ...
+
+    def place(self, child: Any, offset: Offset) -> None: ...
+
+    def intrinsic_width(self, child: Any, height: float, *, minimum: bool) -> float: ...
+
+    def intrinsic_height(self, child: Any, width: float, *, minimum: bool) -> float: ...
+
+
+class MeasureContext:
+    """The layout API used to measure and place each child once."""
+
+    def __init__(
+        self,
+        session: MeasureSession,
+        constraints: BoxConstraints,
+        *,
+        text_measurer: Any,
+        direction: Direction,
+    ) -> None:
+        self._session = session
+        self.constraints = constraints
+        self.text_measurer = text_measurer
+        self.direction = direction
+
+    @property
+    def children(self) -> tuple[Any, ...]:
+        return self._session.children
+
+    def measure(self, child: Any, constraints: BoxConstraints) -> Size:
+        return self._session.measure(child, constraints)
+
+    def place(self, child: Any, offset: Offset) -> None:
+        self._session.place(child, offset)
+
+    def min_intrinsic_width(self, child: Any, height: float = 0.0) -> float:
+        return self._session.intrinsic_width(child, height, minimum=True)
+
+    def max_intrinsic_width(self, child: Any, height: float = 0.0) -> float:
+        return self._session.intrinsic_width(child, height, minimum=False)
+
+    def min_intrinsic_height(self, child: Any, width: float = 0.0) -> float:
+        return self._session.intrinsic_height(child, width, minimum=True)
+
+    def max_intrinsic_height(self, child: Any, width: float = 0.0) -> float:
+        return self._session.intrinsic_height(child, width, minimum=False)

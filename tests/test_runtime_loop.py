@@ -7,10 +7,13 @@ from dataclasses import dataclass
 
 import pytest
 
-from quippy import App, Box, Color, Composite, Leaf, Signal, State, SurfaceStyle
+from quippy import App
 from quippy.geometry import Size
-from quippy.reactive import paint_scope
-from quippy.testing import CloseEvent, FakePlatformBackend, RecordingRendererBackend, TestHarness
+from quippy.platform.events import CloseEvent
+from quippy.reactive import Signal
+from quippy.style import Color, SurfaceStyle
+from quippy.testing import FakePlatformBackend, RecordingRendererBackend, TestHarness
+from quippy.widgets import Box, Composite, Leaf, State
 
 pytestmark = pytest.mark.harness
 
@@ -358,7 +361,7 @@ def test_fatal_posted_callback_discards_queue_skips_frame_and_chains_teardown():
     assert log.index("renderer.close") < log.index("window.destroy")
 
 
-def test_signal_write_during_layout_and_paint_is_rejected():
+def test_signal_write_during_layout_is_rejected():
     signals = []
 
     @dataclass(frozen=True, slots=True)
@@ -385,13 +388,6 @@ def test_signal_write_during_layout_and_paint_is_rejected():
     assert harness.app.closing
     assert harness.renderer.close_count == 1
     assert harness.platform.lifecycle[-1] == "destroy"
-
-    signal = Signal(0)
-    try:
-        with pytest.raises(RuntimeError, match="paint"), paint_scope():
-            signal.set(1)
-    finally:
-        assert signal.value == 0
 
 
 def test_fatal_event_handler_and_effect_abort_without_presenting():

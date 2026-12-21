@@ -6,22 +6,14 @@ from dataclasses import dataclass
 
 import pytest
 
-from quippy import (
-    App,
-    Box,
-    Color,
-    Composite,
-    Leaf,
-    Semantics,
-    SemanticsRole,
-    Signal,
-    State,
-    Style,
-    SurfaceStyle,
-)
+from quippy import App
 from quippy.geometry import Size
+from quippy.reactive import Signal, batch
 from quippy.runtime import Runtime
+from quippy.semantics import Semantics, SemanticsRole
+from quippy.style import Color, Style, SurfaceStyle
 from quippy.testing import FakePlatformBackend, RecordingRendererBackend, TestHarness
+from quippy.widgets import Box, Composite, Leaf, State
 
 pytestmark = pytest.mark.harness
 
@@ -775,16 +767,25 @@ def test_reconcile_failures_complete_teardown_attach_cleanup_errors_and_skip_fra
 @pytest.mark.parametrize("method_name", ["commit_boundary", "run_frame"])
 def test_failed_type_replacement_preserves_old_node_for_runtime_reuse(method_name):
     signals = []
+    child_states = []
+    child_effect_runs = []
 
     @dataclass(frozen=True, slots=True)
     class Child(Composite):
         value: int = 0
 
         def create_state(self):
-            return State()
+            state = State()
+            state.value_signal = Signal(0)
+            state.effect(lambda: child_effect_runs.append(state.value_signal.value))
+            child_states.append(state)
+            return state
 
         def compose(self, state):
-            yield Box()
+            if state.value_signal.value:
+                yield Box(Box())
+            else:
+                yield Box()
 
     class BadChild(Composite):
         def create_state(self):
@@ -812,24 +813,43 @@ def test_failed_type_replacement_preserves_old_node_for_runtime_reuse(method_nam
         text_measurer=None,
     )
     runtime.mount(Root())
-    assert runtime.root is not None
-    old = runtime.root.children[0].children[0]
+    initial = runtime.node_snapshot()
+    assert initial is not None
+    assert isinstance(initial.children[0].children[0].widget, Child)
+    assert len(child_states) == 1
+    original_state = child_states[0]
 
     signals[0].set("bad")
     with pytest.raises(TypeError, match="create_state"):
         getattr(runtime, method_name)()
 
-    assert runtime.root.children[0].children[0] is old
-    assert not old.disposed
-    assert old.state is not None
-    assert old.composition_effect is not None
-    assert old.children
+    after_failure = runtime.node_snapshot()
+    assert after_failure is not None
+    child_snapshot = after_failure.children[0].children[0]
+    assert child_snapshot.kind == "composite"
+    assert isinstance(child_snapshot.widget, Child)
+    assert child_snapshot.children[0].children == ()
+    assert len(child_states) == 1
+    original_state.value_signal.set(1)
+    with batch():
+        pass
+    assert child_effect_runs == [0, 1]
+    after_rebuild = runtime.node_snapshot()
+    assert after_rebuild is not None
+    rebuilt_child = after_rebuild.children[0].children[0]
+    assert isinstance(rebuilt_child.widget, Child)
+    assert len(rebuilt_child.children[0].children) == 1
 
     signals[0].set("child")
     getattr(runtime, method_name)()
 
-    assert runtime.root.children[0].children[0] is old
-    assert not old.disposed
+    after_recovery = runtime.node_snapshot()
+    assert after_recovery is not None
+    recovered_child = after_recovery.children[0].children[0]
+    assert isinstance(recovered_child.widget, Child)
+    assert len(recovered_child.children[0].children) == 1
+    assert len(child_states) == 1
+    assert child_states[0] is original_state
 
 
 @pytest.mark.parametrize("method_name", ["commit_boundary", "run_frame"])
@@ -886,4 +906,4 @@ def test_mount_hook_failure_tears_down_runtime_root(method_name):
         getattr(runtime, method_name)()
 
     assert mount_log == ["bad_mount", "bad_unmount"]
-    assert runtime.root is None
+    assert runtime.node_snapshot() is None

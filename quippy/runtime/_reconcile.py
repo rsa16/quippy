@@ -11,24 +11,24 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields, is_dataclass
 from functools import partial
-from typing import Any
+from typing import Any, cast
 
-from .._errors import ErrorCollector
-from ..geometry import BoxConstraints, Offset, Size
-from ..reactive import (
-    Effect,
+from .._internal import (
+    ErrorCollector,
     build_scope,
+    consume_composition,
     hook_scope,
     values_equal,
 )
+from ..geometry import BoxConstraints, Offset, Size
+from ..reactive import Effect
 from ..style import Style
-from ..widget import (
+from ..widgets import (
     Composite,
     Layout,
     Leaf,
     State,
     Widget,
-    consume_composition,
 )
 
 _BASE_FIELDS = ("modifiers", "behaviors", "style", "hit_slop", "semantics")
@@ -224,7 +224,7 @@ class Reconciler:
                     with build_scope():
                         current = node.widget
                         assert isinstance(current, Composite)
-                        new_root = consume_composition(current, state)
+                        new_root = cast(Widget, consume_composition(current, state))
 
                         if first:
                             child = self._instantiate(new_root, node)

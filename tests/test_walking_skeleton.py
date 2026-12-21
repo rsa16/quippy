@@ -4,9 +4,13 @@ from dataclasses import FrozenInstanceError, dataclass
 
 import pytest
 
-from quippy import App, Box, Color, Composite, Fill, Signal, State, SurfaceStyle
+from quippy import App
 from quippy.geometry import Rect
+from quippy.reactive import Signal
+from quippy.rendering import Fill
+from quippy.style import Color, SurfaceStyle
 from quippy.testing import RecordingRendererBackend, TestHarness
+from quippy.widgets import Box, Composite, State
 
 pytestmark = pytest.mark.harness
 

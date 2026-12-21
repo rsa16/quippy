@@ -11,8 +11,8 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol, cast
 
-from ..geometry import BoxConstraints, Direction, LayoutError, Offset, Size
-from ..widget import Composite, Layout, Leaf, MeasureContext, Widget
+from ..geometry import BoxConstraints, Direction, Offset, Size
+from ..widgets import Composite, Layout, LayoutError, Leaf, MeasureContext, Widget
 
 
 class LayoutNode(Protocol):

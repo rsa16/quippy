@@ -17,13 +17,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
-from ._errors import ErrorCollector
-from ._threading import require_ui_thread
+from ._internal import ErrorCollector, discard_effects, require_ui_thread
 from .geometry import Direction
-from .reactive import discard_effects
 from .runtime import Runtime
 from .style import Color
-from .widget import Widget
+from .widgets import Widget
 
 _WHITE = Color(1.0, 1.0, 1.0, 1.0)
 

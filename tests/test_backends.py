@@ -2,9 +2,9 @@
 
 import pytest
 
-from quippy import Color, Fill
 from quippy.geometry import Rect
-from quippy.runtime import PresentOutcome, RenderOutcome
+from quippy.rendering import Fill, PresentOutcome, RenderOutcome
+from quippy.style import Color
 from quippy.testing import FakePlatformBackend, RecordingRendererBackend
 
 pytestmark = pytest.mark.harness

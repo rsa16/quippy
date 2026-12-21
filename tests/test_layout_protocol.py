@@ -6,9 +6,10 @@ from dataclasses import dataclass
 
 import pytest
 
-from quippy import Alignment, App, Box, Composite, Layout, LayoutError, Leaf, Size
-from quippy.geometry import BoxConstraints, Direction, Offset
+from quippy import App
+from quippy.geometry import Alignment, BoxConstraints, Direction, Offset, Size
 from quippy.testing import TestHarness
+from quippy.widgets import Box, Composite, Layout, LayoutError, Leaf
 
 pytestmark = pytest.mark.harness
 

@@ -1,21 +1,13 @@
-"""Colors and styles for widgets.
-
-``Color``, ``Border``, ``Shadow``, and ``SurfaceStyle`` describe how a surface
-looks. Their values cannot be changed after creation, so they can be shared
-between widgets. ``Color.hex`` reads a six- or eight-digit hex color, while
-``SurfaceStyle.copy`` makes a copy with selected fields changed.
-
-Usage:
-    style = SurfaceStyle(fill=Color.hex("#fff"), radius=8)
-"""
+"""Immutable style values for widget surfaces."""
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
+from typing import cast
 
-from ._validation import finite, non_negative
-from .geometry import Offset
+from .._internal import finite, non_negative
+from ..geometry import Offset
+from .color import Color
 
 
 class Style:
@@ -24,39 +16,6 @@ class Style:
     def measure_projection(self) -> object:
         """Return the style fields that affect measurement."""
         return None
-
-
-@dataclass(frozen=True, slots=True)
-class Color:
-    """An immutable linear sRGB color with channels in the range [0, 1]."""
-
-    r: float
-    g: float
-    b: float
-    a: float = 1.0
-
-    def __post_init__(self) -> None:
-        for name in ("r", "g", "b", "a"):
-            value = finite(getattr(self, name), name)
-            if not 0.0 <= value <= 1.0:
-                raise ValueError(f"color channel {name} must be in [0, 1]")
-            object.__setattr__(self, name, value)
-
-    @classmethod
-    def hex(cls, value: str) -> Color:
-        """Read a hex color such as ``#RRGGBB`` or ``#RRGGBBAA``."""
-        if not isinstance(value, str):
-            raise TypeError("color hex value must be a string")
-
-        match = re.fullmatch(r"#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?", value)
-        if match is None:
-            raise ValueError("color must be #RRGGBB or #RRGGBBAA")
-
-        rgb = match.group(1)
-        alpha = match.group(2) or "FF"
-        channels = [int(rgb[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
-        channels.append(int(alpha, 16) / 255.0)
-        return cls(*channels)
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,18 +78,9 @@ class SurfaceStyle(Style):
         if unknown:
             raise TypeError(f"unknown style fields: {', '.join(sorted(unknown))}")
 
-        fill = kwargs.get("fill", self.fill)
-        border = kwargs.get("border", self.border)
-        radius = kwargs.get("radius", self.radius)
-        shadow = kwargs.get("shadow", self.shadow)
-
-        if fill is not None and not isinstance(fill, Color):
-            raise TypeError("fill must be a Color or None")
-        if border is not None and not isinstance(border, Border):
-            raise TypeError("border must be a Border or None")
-        if shadow is not None and not isinstance(shadow, Shadow):
-            raise TypeError("shadow must be a Shadow or None")
-        if isinstance(radius, bool) or not isinstance(radius, (int, float)):
-            raise TypeError("radius must be a number")
+        fill = cast(Color | None, kwargs.get("fill", self.fill))
+        border = cast(Border | None, kwargs.get("border", self.border))
+        radius = cast(float, kwargs.get("radius", self.radius))
+        shadow = cast(Shadow | None, kwargs.get("shadow", self.shadow))
 
         return SurfaceStyle(fill=fill, border=border, radius=radius, shadow=shadow)

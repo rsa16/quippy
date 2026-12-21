@@ -5,24 +5,20 @@ from dataclasses import FrozenInstanceError, dataclass
 
 import pytest
 
-from quippy import (
-    App,
-    Box,
-    Composite,
-    Leaf,
-    Semantics,
-    SemanticsNode,
-    SemanticsRole,
-    SemanticsTree,
-    Signal,
-    State,
-    Style,
-    flush_effects,
-)
+from quippy import App
 from quippy.geometry import Size
+from quippy.reactive import Signal, batch
+from quippy.semantics import Semantics, SemanticsNode, SemanticsRole, SemanticsTree
+from quippy.style import Style
 from quippy.testing import TestHarness
+from quippy.widgets import Box, Composite, Leaf, State
 
 pytestmark = pytest.mark.harness
+
+
+def _flush() -> None:
+    with batch():
+        pass
 
 
 def test_state_is_created_once_survives_prop_updates_and_disposes_tracked_effects():
@@ -95,7 +91,7 @@ def test_state_is_created_once_survives_prop_updates_and_disposes_tracked_effect
         before = list(effect_runs)
 
         child_signals[0].set(99)
-        flush_effects()
+        _flush()
         assert effect_runs == before
     finally:
         harness.close()
@@ -171,7 +167,7 @@ def test_type_replacement_and_removal_dispose_state_and_tracked_effects():
         child_signal = signals[0]
 
         child_signal.set(1)
-        flush_effects()
+        _flush()
         assert effect_runs == [("child", 0), ("other", 0)]
 
         # Removal disposes the replacement state too.
@@ -183,7 +179,7 @@ def test_type_replacement_and_removal_dispose_state_and_tracked_effects():
         before = list(effect_runs)
 
         other_signal.set(2)
-        flush_effects()
+        _flush()
         assert effect_runs == before
     finally:
         harness.close()
@@ -354,7 +350,7 @@ def test_hook_exceptions_are_fatal_but_teardown_and_disposal_complete():
         assert "bad-state" in disposed
         before = list(unmount_runs)
         child_signals[0].set(9)
-        flush_effects()
+        _flush()
         assert unmount_runs == before
     finally:
         with contextlib.suppress(RuntimeError):
@@ -416,7 +412,7 @@ def test_hook_exceptions_are_fatal_but_teardown_and_disposal_complete():
     assert partial_runs == [0]
 
     partial_signals[0].set(1)
-    flush_effects()
+    _flush()
     assert partial_runs == [0]
 
 

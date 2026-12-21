@@ -1,19 +1,4 @@
-"""Signals and effects.
-
-``Signal`` holds a value and tells dependent ``Effect`` callbacks when that
-value changes. ``flush_effects`` runs the queued callbacks. The build, layout,
-and paint scopes keep signal reads and writes from happening at the wrong time.
-
-Widget code usually creates effects with ``State.effect`` and lets ``App`` run
-them. Use these classes directly when you need reactive behavior outside the
-usual widget path.
-
-Usage:
-    signal = Signal(0)
-    effect = Effect(lambda: print(signal.value))
-    signal.set(1)
-    flush_effects()
-"""
+"""Private reactive core implementation."""
 
 from __future__ import annotations
 
