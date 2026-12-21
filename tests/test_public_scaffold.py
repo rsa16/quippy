@@ -48,6 +48,8 @@ def test_public_exports_and_app_seams():
         )
     )
 
+    assert all(not name.startswith("_") for name in quippy.__all__)
+
     platform = object()
     renderer = object()
     measurer = object()

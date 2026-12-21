@@ -13,16 +13,16 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from functools import partial
 from typing import Any
 
-from ._errors import ErrorCollector
-from .geometry import BoxConstraints, Offset, Size
-from .reactive import (
+from .._errors import ErrorCollector
+from ..geometry import BoxConstraints, Offset, Size
+from ..reactive import (
     Effect,
     build_scope,
     hook_scope,
     values_equal,
 )
-from .style import Style
-from .widget import (
+from ..style import Style
+from ..widget import (
     Composite,
     Layout,
     Leaf,

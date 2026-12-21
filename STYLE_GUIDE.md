@@ -11,24 +11,26 @@ The main goal is readable code. Prefer simple, clear code over clever code, and 
 - Keep `from __future__ import annotations` in typed modules under `quippy/`. It delays annotation evaluation and keeps forward references readable. Modules without annotations can omit it.
 - Use relative imports inside `quippy/`. Use absolute imports in `tests/` and `scripts/`.
 - Put imports at the top of a module in production code and tests. Use a local import only to break an import cycle, defer an optional or heavy dependency, or test import behavior.
-- Do not import a name beginning with `_` from another module. Names beginning with `_` are private to that module. Helper modules whose names begin with `_`, such as `_validation.py`, can be imported only inside `quippy/`, and their public helper names must not begin with `_`. See [docs/architecture.md](docs/architecture.md).
+- Keep names beginning with `_` private to their module. Do not import them from another module, except for the documented `quippy.testing` harness hooks described in [docs/architecture.md](docs/architecture.md).
+- Private implementation modules and subpackages, such as `quippy.widgets._compose`, `quippy.runtime._layout`, and `quippy._internal`, may be imported only by code in the package that owns them. Shared helpers in these modules must not begin with `_`.
+- Tests should import public package interfaces, not private modules or names. See [docs/architecture.md](docs/architecture.md) and [docs/adr/0001-public-package-interfaces.md](docs/adr/0001-public-package-interfaces.md).
 
 ```python
 # Bad: a local import hides the dependency
-def test_signal_flush_queues_effects():
-    from quippy import Signal, flush_effects
+def test_signal_set_queues_effects():
+    from quippy.reactive import Signal
 
     signal = Signal(0)
     ...
 
 
 # Good
-from quippy import Signal, flush_effects
+from quippy.reactive import Signal
 
 pytestmark = pytest.mark.harness
 
 
-def test_signal_flush_queues_effects() -> None:
+def test_signal_set_queues_effects() -> None:
     signal = Signal(0)
     ...
 ```
@@ -48,7 +50,7 @@ Use normal Python naming everywhere else:
 - `snake_case` for modules, functions, variables, and methods.
 - `PascalCase` for classes.
 - `UPPER_SNAKE_CASE` for module-level constants.
-- Prefix implementation details with `_`, and do not export them from `quippy/__init__.py`.
+- Prefix implementation details with `_`, and do not export them from any public package `__init__.py`.
 
 ```python
 # Bad: misleading alternate names for existing concepts
@@ -146,8 +148,8 @@ Fix lint and type errors rather than suppressing them. If you must ignore an err
 
 - Start every test module with a module docstring and set `pytestmark = pytest.mark.harness`.
 - Keep tests deterministic and headless. Drive the app through `quippy.testing`, including `TestHarness` and injected fakes.
-- Use top-level imports and plain test functions. Prefer names that describe the behavior being checked.
-- Test through public interfaces and injected boundaries. Do not read or change private `_` attributes, reach into runtime internals, or add test-only switches to production code.
+- Use top-level absolute imports from public package interfaces (for example `from quippy import App`, `from quippy.widgets import Composite`, `from quippy.testing import TestHarness`) and plain test functions. Prefer names that describe the behavior being checked.
+- Test through public package interfaces and injected boundaries. Do not import private `_` modules, read or change private `_` attributes, reach into runtime internals, or add test-only switches to production code.
 - Assert exact values and exception types. Use `pytest.raises` with a specific exception type and, when useful, a `match=` fragment. Do not assert a blind `Exception`.
 - Use the harness clock and `turn()` or `advance()` instead of `time.sleep`. Close a harness that a test starts manually. Use `finally` when cleanup is required.
 - Test functions can omit annotations. Annotate helpers with non-obvious signatures so mypy checks them.
