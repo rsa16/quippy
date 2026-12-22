@@ -18,6 +18,7 @@ from .._internal import (
     build_scope,
     consume_composition,
     hook_scope,
+    theme_scope,
     values_equal,
 )
 from ..geometry import (
@@ -29,7 +30,7 @@ from ..geometry import (
     Offset,
     Size,
 )
-from ..reactive import Effect
+from ..reactive import Effect, Signal
 from ..style import Style
 from ..widgets import (
     Composite,
@@ -38,6 +39,7 @@ from ..widgets import (
     MeasureResult,
     Positioned,
     State,
+    Theme,
     Weight,
     Widget,
 )
@@ -53,6 +55,29 @@ def _weight_modifiers(widget: Widget) -> tuple[Weight, ...]:
 
 def _positioned_modifiers(widget: Widget) -> tuple[Positioned, ...]:
     return tuple(modifier for modifier in widget.modifiers if isinstance(modifier, Positioned))
+
+
+def _theme_source_changed(old_source: object, new_source: object) -> bool:
+    if old_source is new_source:
+        return False
+    if isinstance(old_source, Signal) or isinstance(new_source, Signal):
+        return old_source is not new_source
+
+    return not values_equal(old_source, new_source)
+
+
+def _theme_source_provider(source: object) -> Callable[[], object]:
+    if isinstance(source, Signal):
+
+        def read_signal() -> object:
+            return cast(object, source.value)
+
+        return read_signal
+
+    def read_static() -> object:
+        return source
+
+    return read_static
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +121,7 @@ class Node:
         "parent",
         "size",
         "state",
+        "theme_used",
         "widget",
     )
 
@@ -104,6 +130,7 @@ class Node:
         self.parent = parent
         self.children: list[Node] = []
         self.state: State | None = None
+        self.theme_used = False
         self.composition_effect: Effect | None = None
         self.size = Size()
         self.content_size = Size()
@@ -134,11 +161,45 @@ class Reconciler:
         *,
         on_dirty: Callable[[DirtyEffects, Node | None], None],
         on_build: Callable[[Composite, bool], None],
+        root_theme: Callable[[], object],
     ) -> None:
         self.root: Node | None = None
         self._on_dirty = on_dirty
         self._on_build = on_build
+        self._root_theme = root_theme
         self._pending_mounts: list[Node] = []
+
+    def _theme_provider_for(self, node: Node) -> Callable[[], object]:
+        current = node.parent
+        while current is not None:
+            widget = current.widget
+            if isinstance(widget, Theme):
+                return _theme_source_provider(widget.theme)
+
+            current = current.parent
+        return self._root_theme
+
+    def _theme_readers_under(self, node: Node) -> list[Node]:
+        readers: list[Node] = []
+
+        def walk(current: Node) -> None:
+            for child in current.children:
+                if isinstance(child.widget, Theme):
+                    continue
+
+                if isinstance(child.widget, Composite) and child.theme_used:
+                    readers.append(child)
+
+                walk(child)
+
+        walk(node)
+        return readers
+
+    def _recompose_theme_readers(self, readers: list[Node]) -> None:
+        for reader in readers:
+            if reader.disposed or reader.composition_effect is None:
+                continue
+            reader.composition_effect.run()
 
     def mount(self, widget: Widget) -> Node:
         """Instantiate a root tree, attach it, and run pending mount hooks."""
@@ -251,8 +312,15 @@ class Reconciler:
 
                 def run_composition() -> None:
                     first = not node._composed_once
+                    provider = self._theme_provider_for(node)
+                    used_theme = False
 
-                    with build_scope():
+                    def tracked_provider() -> object:
+                        nonlocal used_theme
+                        used_theme = True
+                        return provider()
+
+                    with theme_scope(tracked_provider), build_scope():
                         current = node.widget
                         assert isinstance(current, Composite)
                         new_root = cast(Widget, consume_composition(current, state))
@@ -268,6 +336,7 @@ class Reconciler:
                             self._on_build(current, True)
 
                         node._composed_once = True
+                    node.theme_used = used_theme
 
                 node.composition_effect = Effect(run_composition)
 
@@ -330,9 +399,14 @@ class Reconciler:
 
         if isinstance(new_widget, Layout):
             assert isinstance(old_widget, Layout)
+            theme_changed = isinstance(old_widget, Theme) and (
+                isinstance(new_widget, Theme)
+                and _theme_source_changed(old_widget.theme, new_widget.theme)
+            )
             change = classify_widget_change(old_widget, new_widget)
             node.widget = new_widget
             self._emit_effects(change.effects, node)
+            theme_readers = self._theme_readers_under(node) if theme_changed else []
 
             if parent_layout_changed and node.parent is not None:
                 self._on_dirty(DirtyEffects(layout=True), node.parent)
@@ -361,6 +435,9 @@ class Reconciler:
                     node.children.append(self._instantiate(child_widget, node))
 
                 self._on_dirty(DirtyEffects(layout=True), node)
+
+            if theme_changed:
+                self._recompose_theme_readers(theme_readers)
 
             return node
 
@@ -556,6 +633,9 @@ def _classify_fields(
             ):
                 layout = True
                 layout_axes |= BOTH_AXES
+
+        elif item.name == "theme" and isinstance(new, Theme):
+            continue
 
         else:
             layout = True

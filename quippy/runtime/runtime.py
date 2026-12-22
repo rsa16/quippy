@@ -13,6 +13,7 @@ Usage:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from .._internal import (
@@ -23,9 +24,11 @@ from .._internal import (
     require_ui_thread,
 )
 from ..geometry import BoxConstraints, Direction, Offset, Rect, Size
-from ..rendering import Fill, PresentOutcome, RenderOutcome
+from ..reactive import Signal, untrack
+from ..rendering import DropShadow, Fill, PresentOutcome, RenderOutcome, UniformBorder
 from ..semantics import SemanticsNode, SemanticsTree
 from ..style import SurfaceStyle
+from ..theme import ThemeData
 from ..widgets import Box, Composite, Layout, Widget
 from ._layout import LayoutPass, mark_layout_dirty
 from ._reconcile import DirtyEffects, Node, Reconciler
@@ -45,13 +48,35 @@ class Runtime:
         direction: Direction = Direction.LTR,
         viewport_width: float = 800.0,
         viewport_height: float = 600.0,
+        theme: ThemeData | Signal[ThemeData] | None = None,
     ) -> None:
         self.platform = platform
         self.renderer = renderer
         self.text_measurer = text_measurer
         self.direction = direction
         self.viewport_size = Size(viewport_width, viewport_height)
-        self._reconciler = Reconciler(on_dirty=self._apply_effects, on_build=self._record_build)
+
+        resolved_theme: ThemeData | Signal[ThemeData]
+
+        if theme is None:
+            resolved_theme = ThemeData.light()
+        elif isinstance(theme, ThemeData):
+            resolved_theme = theme
+        elif isinstance(theme, Signal):
+            if not isinstance(untrack(lambda: theme.value), ThemeData):
+                raise TypeError("theme Signal must hold ThemeData")
+
+            resolved_theme = theme
+        else:
+            raise TypeError("theme must be ThemeData or Signal[ThemeData]")
+
+        self.theme: ThemeData | Signal[ThemeData] = resolved_theme
+
+        self._reconciler = Reconciler(
+            on_dirty=self._apply_effects,
+            on_build=self._record_build,
+            root_theme=self._theme_provider(),
+        )
         self.counters = MutableCounters()
         self.build_log: list[str] = []
         self.current_display_list: tuple[Any, ...] = ()
@@ -62,6 +87,21 @@ class Runtime:
         self._dispatch_dirty = False
         self._semantics: SemanticsTree | None = None
         self._scheduling = FrameScheduling(self._now)
+
+    def _theme_provider(self) -> Callable[[], object]:
+        source = self.theme
+
+        if isinstance(source, Signal):
+
+            def read_signal() -> object:
+                return source.value
+
+            return read_signal
+
+        def read_static() -> object:
+            return source
+
+        return read_static
 
     @property
     def root(self) -> Node | None:
@@ -194,9 +234,11 @@ class Runtime:
 
     def _paint_node(self, node: Node, origin: Offset, commands: list[Any]) -> None:
         widget = node.widget
+
         if isinstance(widget, Box):
             style = widget.style
-            if isinstance(style, SurfaceStyle) and style.fill is not None:
+
+            if isinstance(style, SurfaceStyle):
                 rect = Rect(
                     origin.x,
                     origin.y,
@@ -204,7 +246,30 @@ class Runtime:
                     node.size.height,
                 )
                 radius = min(style.radius, min(rect.width, rect.height) / 2.0)
-                commands.append(Fill(rect, radius, style.fill))
+
+                if style.shadow is not None and style.shadow.color.a > 0.0:
+                    commands.append(
+                        DropShadow(
+                            rect,
+                            radius,
+                            style.shadow.offset,
+                            style.shadow.blur,
+                            style.shadow.color,
+                        )
+                    )
+
+                if style.fill is not None and style.fill.a > 0.0:
+                    commands.append(Fill(rect, radius, style.fill))
+
+                if style.border is not None and style.border.color.a > 0.0:
+                    commands.append(
+                        UniformBorder(
+                            rect,
+                            radius,
+                            style.border.width,
+                            style.border.color,
+                        )
+                    )
 
         for child in node.children:
             child_origin = Offset(

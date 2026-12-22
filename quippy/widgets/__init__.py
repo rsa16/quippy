@@ -19,6 +19,7 @@ from .layout import Box, Column, CustomLayout, Directionality, LayoutError, Row
 from .measure import MeasureContext, MeasureResult
 from .modifiers import Align, Modifier, Padding, Positioned, Size, Weight
 from .state import State
+from .theme import Theme
 
 __all__ = [
     "Align",
@@ -38,6 +39,7 @@ __all__ = [
     "Row",
     "Size",
     "State",
+    "Theme",
     "Weight",
     "Widget",
 ]

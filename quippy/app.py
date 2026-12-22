@@ -19,8 +19,10 @@ from typing import Any, NoReturn
 
 from ._internal import ErrorCollector, discard_effects, require_ui_thread
 from .geometry import Direction
+from .reactive import Signal, untrack
 from .runtime import Runtime
 from .style import Color
+from .theme import ThemeData
 from .widgets import Widget
 
 _WHITE = Color(1.0, 1.0, 1.0, 1.0)
@@ -115,11 +117,25 @@ class App:
         vsync: bool = True,
         background: Color = _WHITE,
         direction: Direction = Direction.LTR,
+        theme: ThemeData | Signal[ThemeData] | None = None,
     ) -> None:
         if not isinstance(root, Widget):
             raise TypeError("root must be a Widget")
 
+        resolved_theme: ThemeData | Signal[ThemeData]
+        if theme is None:
+            resolved_theme = ThemeData.light()
+        elif isinstance(theme, ThemeData):
+            resolved_theme = theme
+        elif isinstance(theme, Signal):
+            if not isinstance(untrack(lambda: theme.value), ThemeData):
+                raise TypeError("theme Signal must hold ThemeData")
+            resolved_theme = theme
+        else:
+            raise TypeError("theme must be ThemeData or Signal[ThemeData]")
+
         self.root = root
+        self.theme = resolved_theme
         self.platform = platform
         self.renderer = renderer
         self.text_measurer = text_measurer
@@ -186,6 +202,7 @@ class App:
             direction=self.direction,
             viewport_width=width,
             viewport_height=height,
+            theme=self.theme,
         )
         self._runtime = runtime
 

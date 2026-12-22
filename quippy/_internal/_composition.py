@@ -78,6 +78,11 @@ def emit_composition(widget: WidgetSpec | None) -> None:
     ctx.emit(widget)
 
 
+def in_composition() -> bool:
+    """Return whether a widget composition is currently active."""
+    return _compose_context.get() is not None
+
+
 def consume_composition(composite: Any, state: Any) -> WidgetSpec:
     """Run a Composite's composition and return its single root Widget spec."""
     require_ui_thread()

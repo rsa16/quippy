@@ -35,9 +35,29 @@ PUBLIC_PACKAGE_INTERFACES = {
         "Size",
     },
     "quippy.reactive": {"Computed", "Effect", "Signal", "batch", "untrack"},
-    "quippy.style": {"Border", "Color", "Shadow", "Style", "SurfaceStyle"},
+    "quippy.style": {
+        "UNSET",
+        "Border",
+        "Color",
+        "InteractionState",
+        "Shadow",
+        "Style",
+        "SurfaceStyle",
+        "SurfaceStylePatch",
+        "TextStyle",
+        "TextStylePatch",
+        "Typography",
+        "resolve_style",
+    },
     "quippy.semantics": {"Semantics", "SemanticsNode", "SemanticsRole", "SemanticsTree"},
-    "quippy.rendering": {"Fill", "PresentOutcome", "RenderOutcome"},
+    "quippy.rendering": {
+        "DropShadow",
+        "Fill",
+        "PresentOutcome",
+        "RenderOutcome",
+        "UniformBorder",
+    },
+    "quippy.theme": {"ColorTokens", "SpacingTokens", "ThemeData", "TypographyTokens", "theme"},
     "quippy.widgets": {
         "Align",
         "Box",
@@ -56,6 +76,7 @@ PUBLIC_PACKAGE_INTERFACES = {
         "Row",
         "Size",
         "State",
+        "Theme",
         "Weight",
         "Widget",
     },
@@ -72,10 +93,22 @@ PUBLIC_PACKAGE_INTERFACES = {
 PUBLIC_SUBMODULE_INTERFACES = {
     "quippy.style": {
         "color": {"Color"},
-        "styles": {"Border", "Shadow", "Style", "SurfaceStyle"},
+        "styles": {
+            "UNSET",
+            "Border",
+            "InteractionState",
+            "Shadow",
+            "Style",
+            "SurfaceStyle",
+            "SurfaceStylePatch",
+            "TextStyle",
+            "TextStylePatch",
+            "Typography",
+            "resolve_style",
+        },
     },
     "quippy.rendering": {
-        "display_list": {"Fill"},
+        "display_list": {"DropShadow", "Fill", "UniformBorder"},
         "backend": {"PresentOutcome", "RenderOutcome"},
     },
     "quippy.widgets": {
@@ -84,6 +117,7 @@ PUBLIC_SUBMODULE_INTERFACES = {
         "measure": {"MeasureContext", "MeasureResult"},
         "layout": {"Box", "Column", "CustomLayout", "Directionality", "LayoutError", "Row"},
         "modifiers": {"Align", "Modifier", "Padding", "Positioned", "Size", "Weight"},
+        "theme": {"Theme"},
     },
     "quippy.runtime": {
         "runtime": {"Runtime"},
@@ -120,9 +154,18 @@ ALLOWED_PACKAGE_DEPENDENCIES = {
     "geometry": {"_internal"},
     "reactive": {"_internal"},
     "style": {"_internal", "geometry"},
+    "theme": {"_internal", "reactive", "style"},
     "semantics": {"geometry"},
     "rendering": {"_internal", "geometry", "style"},
-    "widgets": {"_internal", "geometry", "reactive", "style", "semantics", "rendering"},
+    "widgets": {
+        "_internal",
+        "geometry",
+        "reactive",
+        "style",
+        "semantics",
+        "rendering",
+        "theme",
+    },
     "platform": {"_internal", "geometry", "reactive"},
     "runtime": {
         "_internal",
@@ -131,6 +174,7 @@ ALLOWED_PACKAGE_DEPENDENCIES = {
         "style",
         "semantics",
         "rendering",
+        "theme",
         "widgets",
         "platform",
     },
@@ -141,6 +185,7 @@ ALLOWED_PACKAGE_DEPENDENCIES = {
         "style",
         "semantics",
         "rendering",
+        "theme",
         "widgets",
         "platform",
         "runtime",
@@ -152,6 +197,7 @@ ALLOWED_PACKAGE_DEPENDENCIES = {
         "style",
         "semantics",
         "rendering",
+        "theme",
         "widgets",
         "platform",
         "runtime",
@@ -159,7 +205,7 @@ ALLOWED_PACKAGE_DEPENDENCIES = {
     },
 }
 
-FEATURE_PACKAGES = ("style", "semantics", "rendering", "widgets", "platform")
+FEATURE_PACKAGES = ("style", "semantics", "rendering", "theme", "widgets", "platform")
 
 
 def _resolve_import_target(

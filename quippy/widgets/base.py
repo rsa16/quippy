@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, fields
+from typing import ClassVar
 
-from .._internal import WidgetSpec, finite, require_ui_thread
+from .._internal import WidgetSpec, finite, in_composition, require_ui_thread
 from ..geometry import Size
 from ..reactive import Signal
 from ..semantics import Semantics
-from ..style import Style
+from ..style import Style, TextStyle
+from ..theme import ThemeData, theme
 from .measure import MeasureContext
 from .state import State
 
@@ -24,6 +26,8 @@ class Widget(WidgetSpec):
     hit_slop: float = 0.0
     semantics: Semantics | None = None
 
+    _signal_fields: ClassVar[frozenset[str]] = frozenset()
+
     def __post_init__(self) -> None:
         require_ui_thread()
         object.__setattr__(self, "modifiers", tuple(self.modifiers))
@@ -33,8 +37,34 @@ class Widget(WidgetSpec):
         if self.semantics is not None and not isinstance(self.semantics, Semantics):
             raise TypeError("semantics must be a Semantics or None")
 
+        if self.style is not None:
+            if not isinstance(self.style, Style):
+                raise TypeError("style must be a Style or None")
+            if isinstance(self.style, TextStyle) and (
+                self.style.font is None or self.style.color is None
+            ):
+                active_theme = theme() if in_composition() else ThemeData.light()
+                object.__setattr__(
+                    self,
+                    "style",
+                    TextStyle(
+                        font=(
+                            active_theme.typography.body
+                            if self.style.font is None
+                            else self.style.font
+                        ),
+                        color=(
+                            active_theme.colors.text
+                            if self.style.color is None
+                            else self.style.color
+                        ),
+                    ),
+                )
+
         if not isinstance(self, Composite):
             for item in fields(self):
+                if item.name in self._signal_fields:
+                    continue
                 if isinstance(getattr(self, item.name), Signal):
                     raise TypeError(
                         f"{type(self).__name__}.{item.name} must be a plain value, not a Signal"
