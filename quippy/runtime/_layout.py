@@ -14,6 +14,7 @@ from typing import Any, Protocol, cast
 
 from ..geometry import BoxConstraints, Direction, Offset, Size
 from ..widgets import (
+    Column,
     Composite,
     Directionality,
     Layout,
@@ -22,6 +23,8 @@ from ..widgets import (
     MeasureContext,
     MeasureResult,
     Modifier,
+    Row,
+    Weight,
     Widget,
 )
 
@@ -172,6 +175,11 @@ class LayoutPass:
         constraints: BoxConstraints,
         direction: Direction,
     ) -> MeasureResult:
+        if any(isinstance(modifier, Weight) for modifier in node.widget.modifiers):
+            parent = node.parent
+            if parent is None or not isinstance(parent.widget, (Row, Column)):
+                raise LayoutError("Weight is only valid as a direct child of Row or Column")
+
         if not isinstance(node.widget, Composite):
             self._record_measure()
 

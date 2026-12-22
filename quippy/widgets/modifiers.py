@@ -6,7 +6,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .._internal import non_negative
+from .._internal import finite, non_negative
 from ..geometry import (
     Alignment,
     BoxConstraints,
@@ -265,3 +265,23 @@ class Align(Modifier):
             inner.place(Offset(offset.x + dx, offset.y + dy))
 
         return MeasureResult(size, place)
+
+
+@dataclass(frozen=True, slots=True)
+class Weight(Modifier):
+    """A structural flex weight consumed by a direct parent Row or Column.
+
+    Raises:
+        TypeError: If ``flex`` is not a number.
+        ValueError: If ``flex`` is not finite or is not greater than ``0``.
+    """
+
+    flex: float = 1.0
+
+    def __post_init__(self) -> None:
+        flex = finite(self.flex, "flex")
+
+        if flex <= 0.0:
+            raise ValueError("flex must be greater than 0")
+
+        object.__setattr__(self, "flex", flex)

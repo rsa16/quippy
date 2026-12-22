@@ -1,20 +1,36 @@
-"""Box layout container and layout errors."""
+"""Box, Row, and Column layout containers, flex placement, and layout errors."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
-from ..geometry import Alignment, BoxConstraints, Direction, Offset, Size
+from .._internal import non_negative
+from ..geometry import (
+    Alignment,
+    BoxConstraints,
+    CrossAxisAlignment,
+    Direction,
+    MainAxisAlignment,
+    MainAxisSize,
+    Offset,
+    Size,
+)
 from ..semantics import Semantics
 from ..style import Style, SurfaceStyle
 from ._compose import emit_composition, pop_composition, push_composition
 from .base import Layout, Widget
 from .measure import MeasureContext
+from .modifiers import Weight
 
 
 class LayoutError(RuntimeError):
     """Raised when a layout rule is broken."""
+
+
+class _LayoutChild(Protocol):
+    widget: Widget
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -107,6 +123,426 @@ class Box(Layout):
             ctx.place(child, Offset(dx, dy))
 
         return size
+
+
+def _init_flex_widget(
+    widget: Widget,
+    children: tuple[Widget, ...],
+    *,
+    type_name: str,
+    gap: float,
+    main_axis_alignment: MainAxisAlignment,
+    cross_axis_alignment: CrossAxisAlignment,
+    main_axis_size: MainAxisSize,
+    modifiers: tuple[object, ...],
+    behaviors: tuple[object, ...],
+    hit_slop: float,
+    semantics: Semantics | None,
+) -> None:
+    gap = non_negative(gap, "gap")
+
+    if not isinstance(main_axis_alignment, MainAxisAlignment):
+        raise TypeError("main_axis_alignment must be a MainAxisAlignment")
+
+    if not isinstance(cross_axis_alignment, CrossAxisAlignment):
+        raise TypeError("cross_axis_alignment must be a CrossAxisAlignment")
+
+    if not isinstance(main_axis_size, MainAxisSize):
+        raise TypeError("main_axis_size must be a MainAxisSize")
+
+    for child in children:
+        if not isinstance(child, Widget):
+            raise TypeError(f"{type_name} children must be Widget instances")
+
+    object.__setattr__(widget, "modifiers", modifiers)
+    object.__setattr__(widget, "behaviors", behaviors)
+    object.__setattr__(widget, "style", None)
+    object.__setattr__(widget, "hit_slop", hit_slop)
+    object.__setattr__(widget, "semantics", semantics)
+    object.__setattr__(widget, "children", children)
+    object.__setattr__(widget, "gap", gap)
+    object.__setattr__(widget, "main_axis_alignment", main_axis_alignment)
+    object.__setattr__(widget, "cross_axis_alignment", cross_axis_alignment)
+    object.__setattr__(widget, "main_axis_size", main_axis_size)
+
+    Widget.__post_init__(widget)
+
+
+def _main_axis_spacing(
+    alignment: MainAxisAlignment,
+    free_space: float,
+    count: int,
+) -> tuple[float, float]:
+    if count <= 0:
+        return 0.0, 0.0
+
+    if alignment is MainAxisAlignment.START:
+        return 0.0, 0.0
+
+    if alignment is MainAxisAlignment.CENTER:
+        return free_space / 2.0, 0.0
+
+    if alignment is MainAxisAlignment.END:
+        return free_space, 0.0
+
+    if alignment is MainAxisAlignment.SPACE_BETWEEN:
+        if count == 1:
+            return 0.0, 0.0
+        return 0.0, free_space / (count - 1)
+
+    if alignment is MainAxisAlignment.SPACE_AROUND:
+        unit = free_space / count
+        return unit / 2.0, unit
+
+    unit = free_space / (count + 1)
+    return unit, unit
+
+
+def _cross_offset(
+    alignment: CrossAxisAlignment,
+    own_cross: float,
+    child_cross: float,
+    *,
+    horizontal: bool,
+    direction: Direction,
+) -> float:
+    if alignment is CrossAxisAlignment.STRETCH or alignment is CrossAxisAlignment.START:
+        if alignment is CrossAxisAlignment.START and not horizontal and direction is Direction.RTL:
+            return own_cross - child_cross
+        return 0.0
+
+    if alignment is CrossAxisAlignment.CENTER:
+        return (own_cross - child_cross) / 2.0
+
+    if not horizontal and direction is Direction.RTL:
+        return 0.0
+
+    return own_cross - child_cross
+
+
+def _child_weight_flex(child: _LayoutChild) -> float | None:
+    weights = [modifier for modifier in child.widget.modifiers if isinstance(modifier, Weight)]
+
+    if len(weights) > 1:
+        raise LayoutError("child may have at most one Weight modifier")
+
+    return weights[0].flex if weights else None
+
+
+def _flex_child_constraints(
+    *,
+    horizontal: bool,
+    main_min: float,
+    main_max: float,
+    cross_min: float,
+    cross_max: float,
+) -> BoxConstraints:
+    if horizontal:
+        return BoxConstraints(main_min, main_max, cross_min, cross_max)
+    return BoxConstraints(cross_min, cross_max, main_min, main_max)
+
+
+def _measure_flex(
+    ctx: MeasureContext,
+    *,
+    horizontal: bool,
+    gap: float,
+    main_axis_alignment: MainAxisAlignment,
+    cross_axis_alignment: CrossAxisAlignment,
+    main_axis_size: MainAxisSize,
+) -> Size:
+    constraints = ctx.constraints
+    main_max = constraints.max_width if horizontal else constraints.max_height
+    cross_max = constraints.max_height if horizontal else constraints.max_width
+
+    if cross_axis_alignment is CrossAxisAlignment.STRETCH and math.isinf(cross_max):
+        raise LayoutError("CrossAxisAlignment.stretch requires a bounded cross axis")
+
+    child_cross_min = cross_max if cross_axis_alignment is CrossAxisAlignment.STRETCH else 0.0
+    child_cross_max = cross_max
+
+    children = ctx.children
+    weights = [_child_weight_flex(child) for child in children]
+    has_weights = any(weight is not None for weight in weights)
+
+    if has_weights and math.isinf(main_max):
+        raise LayoutError("Weight requires a bounded main axis")
+
+    pending_sizes: list[Size | None] = [None] * len(children)
+
+    for index, (child, weight) in enumerate(zip(children, weights, strict=True)):
+        if weight is not None:
+            continue
+        child_constraints = _flex_child_constraints(
+            horizontal=horizontal,
+            main_min=0.0,
+            main_max=main_max,
+            cross_min=child_cross_min,
+            cross_max=child_cross_max,
+        )
+        pending_sizes[index] = ctx.measure(child, child_constraints)
+
+    gaps_total = gap * max(0, len(children) - 1)
+
+    if has_weights:
+        fixed_main = sum(
+            size.width if horizontal else size.height for size in pending_sizes if size is not None
+        )
+        remaining = max(0.0, main_max - fixed_main - gaps_total)
+        total_flex = sum(weight for weight in weights if weight is not None)
+
+        for index, (child, weight) in enumerate(zip(children, weights, strict=True)):
+            if weight is None:
+                continue
+            share = remaining * weight / total_flex
+            child_constraints = _flex_child_constraints(
+                horizontal=horizontal,
+                main_min=share,
+                main_max=share,
+                cross_min=child_cross_min,
+                cross_max=child_cross_max,
+            )
+            pending_sizes[index] = ctx.measure(child, child_constraints)
+
+    sizes: list[Size] = []
+    for size in pending_sizes:
+        assert size is not None
+        sizes.append(size)
+
+    content_main = sum(size.width if horizontal else size.height for size in sizes) + gaps_total
+    content_cross = max(
+        (size.height if horizontal else size.width for size in sizes),
+        default=0.0,
+    )
+
+    if main_axis_size is MainAxisSize.MAX and math.isfinite(main_max):
+        raw_main = main_max
+    else:
+        raw_main = content_main
+
+    if horizontal:
+        own_main = min(max(raw_main, constraints.min_width), constraints.max_width)
+        own_cross = min(max(content_cross, constraints.min_height), constraints.max_height)
+    else:
+        own_main = min(max(raw_main, constraints.min_height), constraints.max_height)
+        own_cross = min(max(content_cross, constraints.min_width), constraints.max_width)
+
+    free_space = max(0.0, own_main - content_main)
+    leading, extra_between = _main_axis_spacing(main_axis_alignment, free_space, len(children))
+    logical_main = leading
+
+    for child, child_size in zip(children, sizes, strict=True):
+        child_main = child_size.width if horizontal else child_size.height
+        child_cross = child_size.height if horizontal else child_size.width
+        cross_offset = _cross_offset(
+            cross_axis_alignment,
+            own_cross,
+            child_cross,
+            horizontal=horizontal,
+            direction=ctx.direction,
+        )
+
+        if horizontal:
+            if ctx.direction is Direction.RTL:
+                main_offset = own_main - logical_main - child_main
+            else:
+                main_offset = logical_main
+            offset = Offset(main_offset, cross_offset)
+        else:
+            offset = Offset(cross_offset, logical_main)
+
+        ctx.place(child, offset)
+        logical_main += child_main + gap + extra_between
+
+    return Size(own_main, own_cross) if horizontal else Size(own_cross, own_main)
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class Row(Layout):
+    """Lay children out horizontally with optional flex weights.
+
+    Construction raises ``TypeError`` for wrong argument types and ``ValueError``
+    for an invalid ``gap``. Measuring raises ``LayoutError`` for duplicate or
+    misplaced ``Weight`` modifiers, weighted children in an unbounded main axis,
+    or ``STRETCH`` under an unbounded cross maximum.
+    """
+
+    gap: float = 0.0
+    main_axis_alignment: MainAxisAlignment = MainAxisAlignment.START
+    cross_axis_alignment: CrossAxisAlignment = CrossAxisAlignment.START
+    main_axis_size: MainAxisSize = MainAxisSize.MAX
+
+    def __init__(
+        self,
+        *children: Widget,
+        gap: float = 0.0,
+        main_axis_alignment: MainAxisAlignment = MainAxisAlignment.START,
+        cross_axis_alignment: CrossAxisAlignment = CrossAxisAlignment.START,
+        main_axis_size: MainAxisSize = MainAxisSize.MAX,
+        modifiers: tuple[object, ...] = (),
+        behaviors: tuple[object, ...] = (),
+        hit_slop: float = 0.0,
+        semantics: Semantics | None = None,
+    ) -> None:
+        _init_flex_widget(
+            self,
+            tuple(children),
+            type_name="Row",
+            gap=gap,
+            main_axis_alignment=main_axis_alignment,
+            cross_axis_alignment=cross_axis_alignment,
+            main_axis_size=main_axis_size,
+            modifiers=modifiers,
+            behaviors=behaviors,
+            hit_slop=hit_slop,
+            semantics=semantics,
+        )
+
+    def _with_children(self, children: tuple[Widget, ...]) -> Row:
+        return Row(
+            *children,
+            gap=self.gap,
+            main_axis_alignment=self.main_axis_alignment,
+            cross_axis_alignment=self.cross_axis_alignment,
+            main_axis_size=self.main_axis_size,
+            modifiers=self.modifiers,
+            behaviors=self.behaviors,
+            hit_slop=self.hit_slop,
+            semantics=self.semantics,
+        )
+
+    def __enter__(self) -> Row:
+        push_composition(self)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        container = pop_composition()
+        if exc_type is None:
+            emit_composition(container)
+
+    def measure_policy(self, ctx: MeasureContext) -> Size:
+        return _measure_flex(
+            ctx,
+            horizontal=True,
+            gap=self.gap,
+            main_axis_alignment=self.main_axis_alignment,
+            cross_axis_alignment=self.cross_axis_alignment,
+            main_axis_size=self.main_axis_size,
+        )
+
+    def min_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
+        gaps = self.gap * max(0, len(ctx.children) - 1)
+        return gaps + sum(ctx.min_intrinsic_width(child, height) for child in ctx.children)
+
+    def max_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
+        gaps = self.gap * max(0, len(ctx.children) - 1)
+        return gaps + sum(ctx.max_intrinsic_width(child, height) for child in ctx.children)
+
+    def min_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
+        return max(
+            (ctx.min_intrinsic_height(child, width) for child in ctx.children),
+            default=0.0,
+        )
+
+    def max_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
+        return max(
+            (ctx.max_intrinsic_height(child, width) for child in ctx.children),
+            default=0.0,
+        )
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class Column(Layout):
+    """Lay children out vertically with optional flex weights.
+
+    Construction raises ``TypeError`` for wrong argument types and ``ValueError``
+    for an invalid ``gap``. Measuring raises ``LayoutError`` for duplicate or
+    misplaced ``Weight`` modifiers, weighted children in an unbounded main axis,
+    or ``STRETCH`` under an unbounded cross maximum.
+    """
+
+    gap: float = 0.0
+    main_axis_alignment: MainAxisAlignment = MainAxisAlignment.START
+    cross_axis_alignment: CrossAxisAlignment = CrossAxisAlignment.START
+    main_axis_size: MainAxisSize = MainAxisSize.MAX
+
+    def __init__(
+        self,
+        *children: Widget,
+        gap: float = 0.0,
+        main_axis_alignment: MainAxisAlignment = MainAxisAlignment.START,
+        cross_axis_alignment: CrossAxisAlignment = CrossAxisAlignment.START,
+        main_axis_size: MainAxisSize = MainAxisSize.MAX,
+        modifiers: tuple[object, ...] = (),
+        behaviors: tuple[object, ...] = (),
+        hit_slop: float = 0.0,
+        semantics: Semantics | None = None,
+    ) -> None:
+        _init_flex_widget(
+            self,
+            tuple(children),
+            type_name="Column",
+            gap=gap,
+            main_axis_alignment=main_axis_alignment,
+            cross_axis_alignment=cross_axis_alignment,
+            main_axis_size=main_axis_size,
+            modifiers=modifiers,
+            behaviors=behaviors,
+            hit_slop=hit_slop,
+            semantics=semantics,
+        )
+
+    def _with_children(self, children: tuple[Widget, ...]) -> Column:
+        return Column(
+            *children,
+            gap=self.gap,
+            main_axis_alignment=self.main_axis_alignment,
+            cross_axis_alignment=self.cross_axis_alignment,
+            main_axis_size=self.main_axis_size,
+            modifiers=self.modifiers,
+            behaviors=self.behaviors,
+            hit_slop=self.hit_slop,
+            semantics=self.semantics,
+        )
+
+    def __enter__(self) -> Column:
+        push_composition(self)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        container = pop_composition()
+        if exc_type is None:
+            emit_composition(container)
+
+    def measure_policy(self, ctx: MeasureContext) -> Size:
+        return _measure_flex(
+            ctx,
+            horizontal=False,
+            gap=self.gap,
+            main_axis_alignment=self.main_axis_alignment,
+            cross_axis_alignment=self.cross_axis_alignment,
+            main_axis_size=self.main_axis_size,
+        )
+
+    def min_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
+        return max(
+            (ctx.min_intrinsic_width(child, height) for child in ctx.children),
+            default=0.0,
+        )
+
+    def max_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
+        return max(
+            (ctx.max_intrinsic_width(child, height) for child in ctx.children),
+            default=0.0,
+        )
+
+    def min_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
+        gaps = self.gap * max(0, len(ctx.children) - 1)
+        return gaps + sum(ctx.min_intrinsic_height(child, width) for child in ctx.children)
+
+    def max_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
+        gaps = self.gap * max(0, len(ctx.children) - 1)
+        return gaps + sum(ctx.max_intrinsic_height(child, width) for child in ctx.children)
 
 
 @dataclass(frozen=True, slots=True, init=False)
