@@ -26,6 +26,9 @@ class HarnessCounters:
     builds: int = 0
     rebuilds: int = 0
     measure_calls: int = 0
+    paint_nodes: int = 0
+    repaint_boundary_rebuilds: int = 0
+    repaint_boundary_reuses: int = 0
 
 
 def _resolve_harness_app(
@@ -107,6 +110,9 @@ class TestHarness:
             builds=source.builds,
             rebuilds=source.rebuilds,
             measure_calls=source.measure_calls,
+            paint_nodes=source.paint_nodes,
+            repaint_boundary_rebuilds=source.repaint_boundary_rebuilds,
+            repaint_boundary_reuses=source.repaint_boundary_reuses,
         )
 
     @property

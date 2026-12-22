@@ -17,13 +17,25 @@ Usage:
 from .base import Composite, Layout, Leaf, Widget
 from .layout import Box, Column, CustomLayout, Directionality, LayoutError, Row
 from .measure import MeasureContext, MeasureResult
-from .modifiers import Align, Modifier, Padding, Positioned, Size, Weight
+from .modifiers import (
+    Align,
+    Clip,
+    Modifier,
+    Opacity,
+    Padding,
+    Positioned,
+    RepaintBoundary,
+    Size,
+    Transform,
+    Weight,
+)
 from .state import State
 from .theme import Theme
 
 __all__ = [
     "Align",
     "Box",
+    "Clip",
     "Column",
     "Composite",
     "CustomLayout",
@@ -34,12 +46,15 @@ __all__ = [
     "MeasureContext",
     "MeasureResult",
     "Modifier",
+    "Opacity",
     "Padding",
     "Positioned",
+    "RepaintBoundary",
     "Row",
     "Size",
     "State",
     "Theme",
+    "Transform",
     "Weight",
     "Widget",
 ]

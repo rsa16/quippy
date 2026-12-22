@@ -35,3 +35,6 @@ class MutableCounters:
     builds: int = 0
     rebuilds: int = 0
     measure_calls: int = 0
+    paint_nodes: int = 0
+    repaint_boundary_rebuilds: int = 0
+    repaint_boundary_reuses: int = 0

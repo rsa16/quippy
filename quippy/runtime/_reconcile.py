@@ -28,18 +28,24 @@ from ..geometry import (
     EdgeInsets,
     EdgeInsetsDirectional,
     Offset,
+    Rect,
     Size,
 )
 from ..reactive import Effect, Signal
+from ..rendering import PaintState
 from ..style import Style
 from ..widgets import (
+    Clip,
     Composite,
     Layout,
     Leaf,
     MeasureResult,
+    Opacity,
     Positioned,
+    RepaintBoundary,
     State,
     Theme,
+    Transform,
     Weight,
     Widget,
 )
@@ -102,12 +108,35 @@ class SpecChange:
     props_changed: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _CommandPart:
+    command: Any
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundaryPart:
+    node: Node
+    index: int
+    state: PaintState
+    frame_offset: Offset
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundaryFragment:
+    parts: tuple[_CommandPart | _BoundaryPart, ...]
+    signature: tuple[Any, ...]
+    states: tuple[tuple[Node, PaintState], ...]
+
+
 class Node:
     """The retained runtime identity for one widget spec in the tree."""
 
     __slots__ = (
         "_composed_once",
         "children",
+        "committed_clip",
+        "committed_opacity",
+        "committed_transform",
         "composition_effect",
         "constraints",
         "content_size",
@@ -118,6 +147,7 @@ class Node:
         "measure_result",
         "mounted",
         "offset",
+        "paint_caches",
         "parent",
         "size",
         "state",
@@ -140,6 +170,15 @@ class Node:
         self.dirty_axes = BOTH_AXES
         self.intrinsics = (0.0, 0.0, 0.0, 0.0)
         self.measure_result: MeasureResult | None = None
+        self.paint_caches: dict[int, _BoundaryFragment] = {}
+        self.committed_transform: tuple[float, float, float, float] = (
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+        )
+        self.committed_clip: Rect | None = None
+        self.committed_opacity = 1.0
         self._composed_once = False
         self.mounted = False
         self.disposed = False
@@ -587,6 +626,44 @@ def _object_axes(old_value: object, new_value: object) -> int:
     return 0
 
 
+_PAINT_ONLY_MODIFIERS = (Opacity, Transform, Clip, RepaintBoundary)
+_PAINT_HIT_MODIFIERS = (Transform, Clip)
+
+
+def _classify_modifiers(old_modifiers: object, new_modifiers: object) -> DirtyEffects:
+    old_tuple = old_modifiers if isinstance(old_modifiers, tuple) else ()
+    new_tuple = new_modifiers if isinstance(new_modifiers, tuple) else ()
+    layout = False
+    paint = False
+    dispatch = False
+    count = max(len(old_tuple), len(new_tuple))
+
+    for index in range(count):
+        old_modifier = old_tuple[index] if index < len(old_tuple) else None
+        new_modifier = new_tuple[index] if index < len(new_tuple) else None
+
+        if values_equal(old_modifier, new_modifier):
+            continue
+
+        paint = True
+        if isinstance(old_modifier, _PAINT_HIT_MODIFIERS) or isinstance(
+            new_modifier, _PAINT_HIT_MODIFIERS
+        ):
+            dispatch = True
+
+        old_is_paint = old_modifier is None or isinstance(old_modifier, _PAINT_ONLY_MODIFIERS)
+        new_is_paint = new_modifier is None or isinstance(new_modifier, _PAINT_ONLY_MODIFIERS)
+        if not (old_is_paint and new_is_paint):
+            layout = True
+
+    return DirtyEffects(
+        layout=layout,
+        paint=paint,
+        dispatch=dispatch,
+        layout_axes=BOTH_AXES if layout else 0,
+    )
+
+
 def _classify_fields(
     old: Widget,
     new: Widget,
@@ -623,6 +700,14 @@ def _classify_fields(
 
         elif item.name in ("behaviors", "hit_slop"):
             dispatch = True
+
+        elif item.name == "modifiers":
+            modifier_effects = _classify_modifiers(old_value, new_value)
+            layout = layout or modifier_effects.layout
+            paint = paint or modifier_effects.paint
+            dispatch = dispatch or modifier_effects.dispatch
+            if modifier_effects.layout:
+                layout_axes |= BOTH_AXES
 
         elif item.name == "style":
             paint = True

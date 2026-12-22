@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .._internal import finite, non_negative
 from ..geometry import (
@@ -327,3 +327,72 @@ class Weight(Modifier):
             raise ValueError("flex must be greater than 0")
 
         object.__setattr__(self, "flex", flex)
+
+
+@dataclass(frozen=True, slots=True)
+class Opacity(Modifier):
+    """Change the opacity of each painted item below this node, without flattening into a group.
+
+    Raises:
+        TypeError: If ``opacity`` is not a number.
+        ValueError: If ``opacity`` is not finite or is outside 0 to 1.
+    """
+
+    opacity: float = 1.0
+
+    def __post_init__(self) -> None:
+        value = finite(self.opacity, "opacity")
+
+        if not 0.0 <= value <= 1.0:
+            raise ValueError("opacity must be in [0, 1]")
+
+        object.__setattr__(self, "opacity", value)
+
+
+@dataclass(frozen=True, slots=True)
+class Transform(Modifier):
+    """Move and scale a node while it is being painted.
+
+    ``translation`` is a fixed offset in logical pixels.
+    ``translation_fraction`` is a fraction of the node's laid-out width and
+    height. The final offset is::
+
+        translation + translation_fraction * (width, height)
+
+    Raises:
+        TypeError: If a field has the wrong type.
+        ValueError: If a number is not finite, or a scale is zero or negative.
+    """
+
+    translation: Offset = field(default_factory=Offset)
+    translation_fraction: Offset = field(default_factory=Offset)
+    scale: tuple[float, float] = (1.0, 1.0)
+    origin: Alignment = Alignment.center
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.translation, Offset):
+            raise TypeError("translation must be an Offset")
+        if not isinstance(self.translation_fraction, Offset):
+            raise TypeError("translation_fraction must be an Offset")
+        if not isinstance(self.origin, Alignment):
+            raise TypeError("origin must be an Alignment")
+        if not isinstance(self.scale, tuple) or len(self.scale) != 2:
+            raise TypeError("scale must be a 2-tuple")
+
+        scale_x = finite(self.scale[0], "scale_x")
+        scale_y = finite(self.scale[1], "scale_y")
+
+        if scale_x <= 0.0 or scale_y <= 0.0:
+            raise ValueError("scale components must be strictly positive")
+
+        object.__setattr__(self, "scale", (scale_x, scale_y))
+
+
+@dataclass(frozen=True, slots=True)
+class Clip(Modifier):
+    """Keep painting and hit testing inside the node's layout box."""
+
+
+@dataclass(frozen=True, slots=True)
+class RepaintBoundary(Modifier):
+    """Cache the painted output of this node's subtree."""

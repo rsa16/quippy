@@ -15,13 +15,166 @@ Usage:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Any
 
 from .._internal import finite, non_negative
 from ..geometry import Offset, Rect
 from ..style import Color
 
 _OPAQUE_BLACK = Color(0.0, 0.0, 0.0, 1.0)
+_IDENTITY_TRANSFORM = (1.0, 1.0, 0.0, 0.0)
+
+
+def _transform_rect(transform: tuple[float, float, float, float], rect: Rect) -> Rect:
+    scale_x, scale_y, translate_x, translate_y = transform
+    return Rect(
+        scale_x * rect.x + translate_x,
+        scale_y * rect.y + translate_y,
+        scale_x * rect.width,
+        scale_y * rect.height,
+    )
+
+
+def _intersect_rects(first: Rect, second: Rect) -> Rect:
+    left = max(first.x, second.x)
+    top = max(first.y, second.y)
+    right = min(first.x + first.width, second.x + second.width)
+    bottom = min(first.y + first.height, second.y + second.height)
+    return Rect(left, top, max(0.0, right - left), max(0.0, bottom - top))
+
+
+def _validate_opacity_and_transform(
+    opacity: float,
+    transform: object,
+) -> tuple[float, tuple[float, float, float, float]]:
+    opacity_value = finite(opacity, "opacity")
+    if not 0.0 <= opacity_value <= 1.0:
+        raise ValueError("opacity must be in [0, 1]")
+
+    if not isinstance(transform, tuple) or len(transform) != 4:
+        raise TypeError("transform must be a 4-tuple")
+
+    scale_x = finite(transform[0], "transform scale_x")
+    scale_y = finite(transform[1], "transform scale_y")
+    if scale_x <= 0.0 or scale_y <= 0.0:
+        raise ValueError("transform scales must be positive")
+
+    translate_x = finite(transform[2], "transform translate_x")
+    translate_y = finite(transform[3], "transform translate_y")
+    return opacity_value, (scale_x, scale_y, translate_x, translate_y)
+
+
+@dataclass(frozen=True, slots=True)
+class PaintState:
+    """Flattened paint state applied to descendant paint commands."""
+
+    clip: Rect | None = None
+    opacity: float = 1.0
+    transform: tuple[float, float, float, float] = _IDENTITY_TRANSFORM
+
+    def __post_init__(self) -> None:
+        if self.clip is not None and not isinstance(self.clip, Rect):
+            raise TypeError("paint state clip must be a Rect or None")
+
+        opacity, transform = _validate_opacity_and_transform(self.opacity, self.transform)
+        object.__setattr__(self, "opacity", opacity)
+        object.__setattr__(self, "transform", transform)
+
+    def apply_opacity(self, opacity: float) -> PaintState:
+        """Multiply opacity for following primitives."""
+        return PaintState(self.clip, self.opacity * opacity, self.transform)
+
+    def apply_clip(self, rect: Rect) -> PaintState:
+        """Transform and intersect ``rect`` with the current clip."""
+        if not isinstance(rect, Rect):
+            raise TypeError("clip rect must be a Rect")
+
+        mapped = _transform_rect(self.transform, rect)
+        clip = mapped if self.clip is None else _intersect_rects(self.clip, mapped)
+        return PaintState(clip, self.opacity, self.transform)
+
+    def apply_transform(
+        self,
+        scale_x: float,
+        scale_y: float,
+        translate_x: float,
+        translate_y: float,
+    ) -> PaintState:
+        """Compose a transform outside the current transform."""
+        current_x, current_y, current_tx, current_ty = self.transform
+        return PaintState(
+            self.clip,
+            self.opacity,
+            (
+                current_x * scale_x,
+                current_y * scale_y,
+                current_x * translate_x + current_tx,
+                current_y * translate_y + current_ty,
+            ),
+        )
+
+    def map_child_state(self, child: PaintState, delta: Offset) -> PaintState:
+        """Map a child-frame paint state into this frame's output."""
+        if (
+            self.clip is None
+            and self.opacity == 1.0
+            and self.transform == _IDENTITY_TRANSFORM
+            and delta == Offset()
+        ):
+            return child
+
+        local_scale_x, local_scale_y, local_tx, local_ty = child.transform
+        scale_x, scale_y, translate_x, translate_y = self.transform
+        new_transform = (
+            scale_x * local_scale_x,
+            scale_y * local_scale_y,
+            scale_x * (local_tx + delta.x - local_scale_x * delta.x) + translate_x,
+            scale_y * (local_ty + delta.y - local_scale_y * delta.y) + translate_y,
+        )
+
+        clip = child.clip
+        if clip is not None:
+            shifted = Rect(clip.x + delta.x, clip.y + delta.y, clip.width, clip.height)
+            mapped = _transform_rect(self.transform, shifted)
+            clip = mapped if self.clip is None else _intersect_rects(self.clip, mapped)
+        else:
+            clip = self.clip
+
+        return PaintState(
+            clip=clip,
+            opacity=self.opacity * child.opacity,
+            transform=new_transform,
+        )
+
+    def flatten_command(self, command: Any, *, delta: Offset | None = None) -> Any:
+        """Return ``command`` with this paint state flattened into its fields."""
+        if delta is None:
+            delta = Offset()
+
+        if (
+            self.clip is None
+            and self.opacity == 1.0
+            and self.transform == _IDENTITY_TRANSFORM
+            and delta == Offset()
+        ):
+            return command
+
+        rect = command.rect
+        new_rect = Rect(rect.x + delta.x, rect.y + delta.y, rect.width, rect.height)
+        local_state = PaintState(
+            clip=command.clip,
+            opacity=command.opacity,
+            transform=command.transform,
+        )
+        mapped = self.map_child_state(local_state, delta)
+        return replace(
+            command,
+            rect=new_rect,
+            clip=mapped.clip,
+            opacity=mapped.opacity,
+            transform=mapped.transform,
+        )
 
 
 def _validate_paint_state(
@@ -39,21 +192,8 @@ def _validate_paint_state(
     if clip is not None and not isinstance(clip, Rect):
         raise TypeError("command clip must be a Rect or None")
 
-    opacity_value = finite(opacity, "opacity")
-    if not 0.0 <= opacity_value <= 1.0:
-        raise ValueError("command opacity must be in [0, 1]")
-
-    if not isinstance(transform, tuple) or len(transform) != 4:
-        raise TypeError("command transform must be a 4-tuple")
-
-    scale_x = finite(transform[0], "transform scale_x")
-    scale_y = finite(transform[1], "transform scale_y")
-    if scale_x <= 0.0 or scale_y <= 0.0:
-        raise ValueError("transform scales must be positive")
-
-    translate_x = finite(transform[2], "transform translate_x")
-    translate_y = finite(transform[3], "transform translate_y")
-    return opacity_value, (scale_x, scale_y, translate_x, translate_y)
+    opacity_value, normalized_transform = _validate_opacity_and_transform(opacity, transform)
+    return opacity_value, normalized_transform
 
 
 @dataclass(frozen=True, slots=True)
