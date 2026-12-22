@@ -14,6 +14,7 @@ from typing import Any, Protocol, cast
 
 from ..geometry import BoxConstraints, Direction, Offset, Size
 from ..widgets import (
+    Box,
     Column,
     Composite,
     Directionality,
@@ -23,6 +24,7 @@ from ..widgets import (
     MeasureContext,
     MeasureResult,
     Modifier,
+    Positioned,
     Row,
     Weight,
     Widget,
@@ -179,6 +181,16 @@ class LayoutPass:
             parent = node.parent
             if parent is None or not isinstance(parent.widget, (Row, Column)):
                 raise LayoutError("Weight is only valid as a direct child of Row or Column")
+
+        positioned = [
+            modifier for modifier in node.widget.modifiers if isinstance(modifier, Positioned)
+        ]
+        if len(positioned) > 1:
+            raise LayoutError("child may have at most one Positioned modifier")
+        if positioned:
+            parent = node.parent
+            if parent is None or not isinstance(parent.widget, Box):
+                raise LayoutError("Positioned is only valid as a direct child of Box")
 
         if not isinstance(node.widget, Composite):
             self._record_measure()

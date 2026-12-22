@@ -15,9 +15,9 @@ Usage:
 """
 
 from .base import Composite, Layout, Leaf, Widget
-from .layout import Box, Column, Directionality, LayoutError, Row
+from .layout import Box, Column, CustomLayout, Directionality, LayoutError, Row
 from .measure import MeasureContext, MeasureResult
-from .modifiers import Align, Modifier, Padding, Size, Weight
+from .modifiers import Align, Modifier, Padding, Positioned, Size, Weight
 from .state import State
 
 __all__ = [
@@ -25,6 +25,7 @@ __all__ = [
     "Box",
     "Column",
     "Composite",
+    "CustomLayout",
     "Directionality",
     "Layout",
     "LayoutError",
@@ -33,6 +34,7 @@ __all__ = [
     "MeasureResult",
     "Modifier",
     "Padding",
+    "Positioned",
     "Row",
     "Size",
     "State",

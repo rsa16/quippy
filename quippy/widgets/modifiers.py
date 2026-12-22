@@ -268,6 +268,48 @@ class Align(Modifier):
 
 
 @dataclass(frozen=True, slots=True)
+class Positioned(Modifier):
+    """Position a direct child of a ``Box`` relative to the Box edges.
+
+    Edges and sizes are finite, non-negative distances or extents. Construction
+    rejects conflicting specs: at most one of ``left``/``start`` and one of
+    ``right``/``end``, no ``width`` with both horizontal edges, and no
+    ``height`` with both vertical edges.
+
+    Raises:
+        TypeError: If an edge or size is not a number.
+        ValueError: If an edge or size is negative or non-finite, or specs conflict.
+    """
+
+    left: float | None = None
+    top: float | None = None
+    right: float | None = None
+    bottom: float | None = None
+    start: float | None = None
+    end: float | None = None
+    width: float | None = None
+    height: float | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("left", "top", "right", "bottom", "start", "end", "width", "height"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, non_negative(value, name))
+
+        if self.left is not None and self.start is not None:
+            raise ValueError("Positioned cannot set both left and start")
+        if self.right is not None and self.end is not None:
+            raise ValueError("Positioned cannot set both right and end")
+
+        has_left = self.left is not None or self.start is not None
+        has_right = self.right is not None or self.end is not None
+        if self.width is not None and has_left and has_right:
+            raise ValueError("Positioned width cannot coexist with both horizontal edges")
+        if self.height is not None and self.top is not None and self.bottom is not None:
+            raise ValueError("Positioned height cannot coexist with both vertical edges")
+
+
+@dataclass(frozen=True, slots=True)
 class Weight(Modifier):
     """A structural flex weight consumed by a direct parent Row or Column.
 

@@ -22,7 +22,7 @@ from ..style import Style, SurfaceStyle
 from ._compose import emit_composition, pop_composition, push_composition
 from .base import Layout, Widget
 from .measure import MeasureContext
-from .modifiers import Weight
+from .modifiers import Positioned, Weight
 
 
 class LayoutError(RuntimeError):
@@ -97,32 +97,118 @@ class Box(Layout):
 
     def measure_policy(self, ctx: MeasureContext) -> Size:
         constraints = ctx.constraints
-        child_sizes: list[Size] = []
+        non_positioned: list[tuple[Any, Size]] = []
+        positioned: list[tuple[Any, Positioned]] = []
+        child_constraints = BoxConstraints(
+            0.0,
+            constraints.max_width,
+            0.0,
+            constraints.max_height,
+        )
+
         for child in ctx.children:
-            child_constraints = BoxConstraints(
-                0.0,
-                constraints.max_width,
-                0.0,
-                constraints.max_height,
-            )
-            child_sizes.append(ctx.measure(child, child_constraints))
+            marker = _positioned_modifier(child)
 
-        if child_sizes:
-            width = max(size.width for size in child_sizes)
-            height = max(size.height for size in child_sizes)
-        else:
-            width = 0.0
-            height = 0.0
+            if marker is None:
+                non_positioned.append((child, ctx.measure(child, child_constraints)))
+            else:
+                positioned.append((child, marker))
 
+        width = max((size.width for _, size in non_positioned), default=0.0)
+        height = max((size.height for _, size in non_positioned), default=0.0)
         size = constraints.constrain(Size(width, height))
         fx = (self.alignment.x + 1.0) / 2.0
         fy = (self.alignment.y + 1.0) / 2.0
-        for child, child_size in zip(ctx.children, child_sizes, strict=True):
+
+        for child, child_size in non_positioned:
             dx = (size.width - child_size.width) * fx
             dy = (size.height - child_size.height) * fy
             ctx.place(child, Offset(dx, dy))
 
+        for child, marker in positioned:
+            left, right = _horizontal_positioned_edges(marker, ctx.direction)
+            min_width, max_width, offset_x, trailing_x = _positioned_axis(
+                leading=left,
+                trailing=right,
+                explicit=marker.width,
+                box_extent=size.width,
+                max_extent=constraints.max_width,
+            )
+            min_height, max_height, offset_y, trailing_y = _positioned_axis(
+                leading=marker.top,
+                trailing=marker.bottom,
+                explicit=marker.height,
+                box_extent=size.height,
+                max_extent=constraints.max_height,
+            )
+            child_size = ctx.measure(
+                child,
+                BoxConstraints(min_width, max_width, min_height, max_height),
+            )
+            dx = offset_x if offset_x is not None else size.width - trailing_x - child_size.width
+            dy = offset_y if offset_y is not None else size.height - trailing_y - child_size.height
+            ctx.place(child, Offset(dx, dy))
+
         return size
+
+
+def _positioned_modifier(child: _LayoutChild) -> Positioned | None:
+    markers = [modifier for modifier in child.widget.modifiers if isinstance(modifier, Positioned)]
+
+    if len(markers) > 1:
+        raise LayoutError("child may have at most one Positioned modifier")
+
+    return markers[0] if markers else None
+
+
+def _horizontal_positioned_edges(
+    marker: Positioned,
+    direction: Direction,
+) -> tuple[float | None, float | None]:
+    if direction is Direction.RTL:
+        if marker.left is not None and marker.end is not None:
+            raise LayoutError("Positioned left and end both resolve to the left edge under RTL")
+        if marker.right is not None and marker.start is not None:
+            raise LayoutError("Positioned right and start both resolve to the right edge under RTL")
+        left = marker.left if marker.left is not None else marker.end
+        right = marker.right if marker.right is not None else marker.start
+    else:
+        left = marker.left if marker.left is not None else marker.start
+        right = marker.right if marker.right is not None else marker.end
+
+    return left, right
+
+
+def _positioned_axis(
+    *,
+    leading: float | None,
+    trailing: float | None,
+    explicit: float | None,
+    box_extent: float,
+    max_extent: float,
+) -> tuple[float, float, float | None, float]:
+    if leading is not None and trailing is not None:
+        child_extent = max(0.0, box_extent - leading - trailing)
+        return child_extent, child_extent, leading, trailing
+
+    if explicit is not None:
+        if leading is not None:
+            offset = leading
+        elif trailing is not None:
+            offset = box_extent - trailing - explicit
+        else:
+            offset = 0.0
+        return explicit, explicit, offset, trailing or 0.0
+
+    if leading is not None:
+        available = max(0.0, box_extent - leading)
+        return 0.0, available, leading, 0.0
+
+    if trailing is not None:
+        available = max(0.0, box_extent - trailing)
+        return 0.0, available, None, trailing
+
+    return 0.0, max_extent, 0.0, 0.0
 
 
 def _init_flex_widget(
@@ -355,6 +441,17 @@ def _measure_flex(
         logical_main += child_main + gap + extra_between
 
     return Size(own_main, own_cross) if horizontal else Size(own_cross, own_main)
+
+
+@dataclass(frozen=True, slots=True)
+class CustomLayout(Layout):
+    """A pure, stateless layout implemented by ``measure_policy(ctx)``.
+
+    Each direct child is measured at most once and placed exactly once before
+    returning the layout's size. Signal reads and writes are forbidden during
+    layout. The four intrinsic methods default to the last measured size on
+    their axis (``0.0`` before the first measure) and may be overridden.
+    """
 
 
 @dataclass(frozen=True, slots=True, init=False)

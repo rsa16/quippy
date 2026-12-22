@@ -36,6 +36,7 @@ from ..widgets import (
     Layout,
     Leaf,
     MeasureResult,
+    Positioned,
     State,
     Weight,
     Widget,
@@ -48,6 +49,10 @@ _LAYOUT_EXCLUDED_FIELDS = ("children",)
 
 def _weight_modifiers(widget: Widget) -> tuple[Weight, ...]:
     return tuple(modifier for modifier in widget.modifiers if isinstance(modifier, Weight))
+
+
+def _positioned_modifiers(widget: Widget) -> tuple[Positioned, ...]:
+    return tuple(modifier for modifier in widget.modifiers if isinstance(modifier, Positioned))
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,7 +282,9 @@ class Reconciler:
 
     def _reconcile(self, node: Node, new_widget: Widget) -> Node:
         old_widget = node.widget
-        weight_changed = _weight_modifiers(old_widget) != _weight_modifiers(new_widget)
+        parent_layout_changed = _weight_modifiers(old_widget) != _weight_modifiers(
+            new_widget
+        ) or _positioned_modifiers(old_widget) != _positioned_modifiers(new_widget)
 
         if type(old_widget) is not type(new_widget):
             parent = node.parent
@@ -289,7 +296,7 @@ class Reconciler:
                 raise
             self._on_dirty(DirtyEffects(layout=True), replacement)
 
-            if weight_changed and parent is not None:
+            if parent_layout_changed and parent is not None:
                 self._on_dirty(DirtyEffects(layout=True), parent)
 
             return replacement
@@ -312,7 +319,7 @@ class Reconciler:
 
             self._emit_effects(change.effects, node)
 
-            if weight_changed and node.parent is not None:
+            if parent_layout_changed and node.parent is not None:
                 self._on_dirty(DirtyEffects(layout=True), node.parent)
 
             if change.props_changed:
@@ -327,7 +334,7 @@ class Reconciler:
             node.widget = new_widget
             self._emit_effects(change.effects, node)
 
-            if weight_changed and node.parent is not None:
+            if parent_layout_changed and node.parent is not None:
                 self._on_dirty(DirtyEffects(layout=True), node.parent)
 
             old_count = len(node.children)
@@ -363,7 +370,7 @@ class Reconciler:
         node.widget = new_widget
         self._emit_effects(change.effects, node)
 
-        if weight_changed and node.parent is not None:
+        if parent_layout_changed and node.parent is not None:
             self._on_dirty(DirtyEffects(layout=True), node.parent)
 
         return node
