@@ -20,16 +20,26 @@ from .._internal import (
     hook_scope,
     values_equal,
 )
-from ..geometry import BoxConstraints, Offset, Size
+from ..geometry import (
+    Alignment,
+    BoxConstraints,
+    Direction,
+    EdgeInsets,
+    EdgeInsetsDirectional,
+    Offset,
+    Size,
+)
 from ..reactive import Effect
 from ..style import Style
 from ..widgets import (
     Composite,
     Layout,
     Leaf,
+    MeasureResult,
     State,
     Widget,
 )
+from ._layout import BOTH_AXES, HEIGHT_AXIS, WIDTH_AXIS
 
 _BASE_FIELDS = ("modifiers", "behaviors", "style", "hit_slop", "semantics")
 _LAYOUT_EXCLUDED_FIELDS = ("children",)
@@ -43,6 +53,7 @@ class DirtyEffects:
     paint: bool = False
     semantics: bool = False
     dispatch: bool = False
+    layout_axes: int = BOTH_AXES
 
     def __bool__(self) -> bool:
         return self.layout or self.paint or self.semantics or self.dispatch
@@ -64,7 +75,12 @@ class Node:
         "children",
         "composition_effect",
         "constraints",
+        "content_size",
+        "direction",
+        "dirty_axes",
         "disposed",
+        "intrinsics",
+        "measure_result",
         "mounted",
         "offset",
         "parent",
@@ -80,8 +96,13 @@ class Node:
         self.state: State | None = None
         self.composition_effect: Effect | None = None
         self.size = Size()
+        self.content_size = Size()
         self.offset = Offset()
         self.constraints = BoxConstraints()
+        self.direction = Direction.LTR
+        self.dirty_axes = BOTH_AXES
+        self.intrinsics = (0.0, 0.0, 0.0, 0.0)
+        self.measure_result: MeasureResult | None = None
         self._composed_once = False
         self.mounted = False
         self.disposed = False
@@ -101,7 +122,7 @@ class Reconciler:
     def __init__(
         self,
         *,
-        on_dirty: Callable[[DirtyEffects], None],
+        on_dirty: Callable[[DirtyEffects, Node | None], None],
         on_build: Callable[[Composite, bool], None],
     ) -> None:
         self.root: Node | None = None
@@ -259,7 +280,7 @@ class Reconciler:
             except BaseException as error:
                 _cleanup_with_note(error, lambda: self._dispose_subtree(replacement))
                 raise
-            self._on_dirty(DirtyEffects(layout=True))
+            self._on_dirty(DirtyEffects(layout=True), replacement)
             return replacement
 
         if old_widget is new_widget:
@@ -278,7 +299,7 @@ class Reconciler:
                 with hook_scope():
                     new_widget.on_update(old_widget)
 
-            self._emit_effects(change.effects)
+            self._emit_effects(change.effects, node)
 
             if change.props_changed:
                 assert node.composition_effect is not None
@@ -290,7 +311,7 @@ class Reconciler:
             assert isinstance(old_widget, Layout)
             change = classify_widget_change(old_widget, new_widget)
             node.widget = new_widget
-            self._emit_effects(change.effects)
+            self._emit_effects(change.effects, node)
 
             old_count = len(node.children)
             new_children = new_widget.children
@@ -308,14 +329,14 @@ class Reconciler:
                     collector.attempt(partial(self._unmount_subtree, child))
 
                 del node.children[new_count:]
-                self._on_dirty(DirtyEffects(layout=True))
+                self._on_dirty(DirtyEffects(layout=True), node)
 
                 collector.raise_if_any()
             elif new_count > old_count:
                 for child_widget in new_children[old_count:]:
                     node.children.append(self._instantiate(child_widget, node))
 
-                self._on_dirty(DirtyEffects(layout=True))
+                self._on_dirty(DirtyEffects(layout=True), node)
 
             return node
 
@@ -323,13 +344,14 @@ class Reconciler:
         assert isinstance(old_widget, Leaf)
         change = classify_widget_change(old_widget, new_widget)
         node.widget = new_widget
-        self._emit_effects(change.effects)
+        self._emit_effects(change.effects, node)
 
         return node
 
-    def _emit_effects(self, effects: DirtyEffects) -> None:
+    def _emit_effects(self, effects: DirtyEffects, node: Node) -> None:
+
         if effects:
-            self._on_dirty(effects)
+            self._on_dirty(effects, node)
 
 
 def _widget_fields_equal(
@@ -357,6 +379,110 @@ def _style_measure_projection(style: Style | None) -> object:
     return None
 
 
+def _value_axes(name: str, old_value: object, new_value: object) -> int:
+    lower = name.lower()
+
+    if any(token in lower for token in ("width", "left", "right", "horizontal")):
+        return WIDTH_AXIS
+
+    if any(token in lower for token in ("height", "top", "bottom", "vertical")):
+        return HEIGHT_AXIS
+
+    if "start" in lower or "end" in lower:
+        return WIDTH_AXIS
+
+    if isinstance(old_value, EdgeInsets) and isinstance(new_value, EdgeInsets):
+        axes = 0
+
+        if old_value.left != new_value.left or old_value.right != new_value.right:
+            axes |= WIDTH_AXIS
+
+        if old_value.top != new_value.top or old_value.bottom != new_value.bottom:
+            axes |= HEIGHT_AXIS
+
+        return axes or BOTH_AXES
+
+    if isinstance(old_value, EdgeInsetsDirectional) and isinstance(
+        new_value, EdgeInsetsDirectional
+    ):
+        axes = 0
+
+        if old_value.start != new_value.start or old_value.end != new_value.end:
+            axes |= WIDTH_AXIS
+
+        if old_value.top != new_value.top or old_value.bottom != new_value.bottom:
+            axes |= HEIGHT_AXIS
+
+        return axes or BOTH_AXES
+
+    if isinstance(old_value, Alignment) and isinstance(new_value, Alignment):
+        axes = 0
+
+        if old_value.x != new_value.x:
+            axes |= WIDTH_AXIS
+
+        if old_value.y != new_value.y:
+            axes |= HEIGHT_AXIS
+
+        return axes or BOTH_AXES
+
+    if isinstance(old_value, Size) and isinstance(new_value, Size):
+        axes = 0
+
+        if old_value.width != new_value.width:
+            axes |= WIDTH_AXIS
+
+        if old_value.height != new_value.height:
+            axes |= HEIGHT_AXIS
+
+        return axes or BOTH_AXES
+
+    if (
+        isinstance(old_value, (tuple, list))
+        and isinstance(new_value, (tuple, list))
+        and len(old_value) == len(new_value)
+    ):
+        axes = 0
+
+        for old_item, new_item in zip(old_value, new_value, strict=True):
+            if values_equal(old_item, new_item):
+                continue
+
+            item_axes = _object_axes(old_item, new_item)
+
+            if item_axes == 0:
+                return BOTH_AXES
+
+            axes |= item_axes
+
+        return axes or BOTH_AXES
+
+    return BOTH_AXES
+
+
+def _object_axes(old_value: object, new_value: object) -> int:
+    if is_dataclass(old_value) and is_dataclass(new_value) and type(old_value) is type(new_value):
+        axes = 0
+
+        for item in fields(old_value):
+            old_item = getattr(old_value, item.name)
+            new_item = getattr(new_value, item.name)
+
+            if values_equal(old_item, new_item):
+                continue
+
+            item_axes = _value_axes(item.name, old_item, new_item)
+
+            if item_axes == BOTH_AXES:
+                return BOTH_AXES
+
+            axes |= item_axes
+
+        return axes
+
+    return 0
+
+
 def _classify_fields(
     old: Widget,
     new: Widget,
@@ -371,40 +497,50 @@ def _classify_fields(
     paint = False
     semantics = False
     dispatch = False
+    layout_axes = 0
     included = None if include is None else set(include)
 
     for item in fields(new):
         if included is not None and item.name not in included:
             continue
+
         if item.name in exclude:
             continue
 
         old_value = getattr(old, item.name)
         new_value = getattr(new, item.name)
+
         if values_equal(old_value, new_value):
             continue
 
         if item.name == "semantics":
             semantics = True
             paint = True
+
         elif item.name in ("behaviors", "hit_slop"):
             dispatch = True
+
         elif item.name == "style":
             paint = True
+
             if not values_equal(
                 _style_measure_projection(old_value),
                 _style_measure_projection(new_value),
             ):
                 layout = True
+                layout_axes |= BOTH_AXES
+
         else:
             layout = True
             paint = True
+            layout_axes |= _value_axes(item.name, old_value, new_value)
 
     return DirtyEffects(
         layout=layout,
         paint=paint,
         semantics=semantics,
         dispatch=dispatch,
+        layout_axes=layout_axes if layout and layout_axes else BOTH_AXES,
     )
 
 

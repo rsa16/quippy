@@ -27,7 +27,7 @@ from ..rendering import Fill, PresentOutcome, RenderOutcome
 from ..semantics import SemanticsNode, SemanticsTree
 from ..style import SurfaceStyle
 from ..widgets import Box, Composite, Layout, Widget
-from ._layout import LayoutPass
+from ._layout import LayoutPass, mark_layout_dirty
 from ._reconcile import DirtyEffects, Node, Reconciler
 from ._scheduling import FrameCallback, FrameScheduling
 from .snapshots import MutableCounters, NodeSnapshot
@@ -100,32 +100,39 @@ class Runtime:
             self._semantics_dirty = False
             self._semantics = None
 
-    def _record_build(self, composite: Composite, rebuilt: bool) -> None:
-        name = type(composite).__name__
-        if rebuilt:
-            self.counters.rebuilds += 1
-            self.build_log.append(f"{name}:rebuild")
-        else:
-            self.counters.builds += 1
-            self.build_log.append(f"{name}:build")
-
-    def _apply_effects(self, effects: DirtyEffects) -> None:
+    def _apply_effects(self, effects: DirtyEffects, node: Node | None = None) -> None:
         if effects.layout:
-            self._mark_layout(self.root)
+            self._mark_layout(node, axes=effects.layout_axes)
+
         elif effects.paint:
-            self._mark_paint(self.root)
+            self._mark_paint(node)
 
         if effects.semantics:
-            self._mark_semantics(self.root)
+            self._mark_semantics(node)
 
         if effects.dispatch:
-            self._mark_dispatch(self.root)
+            self._mark_dispatch(node)
 
-    # Dirty flags are global for this milestone; node arguments keep the call sites stable.
-    def _mark_layout(self, _node: Node | None) -> None:
+    def _mark_layout(self, node: Node | None, *, axes: int = 3) -> None:
+        target = node if node is not None else self.root
+
+        if target is not None:
+            mark_layout_dirty(target, axes)
+
         self._layout_dirty = True
         self._paint_dirty = True
         self._semantics_dirty = True
+
+    def _record_build(self, composite: Composite, rebuilt: bool) -> None:
+        name = type(composite).__name__
+
+        if rebuilt:
+            self.counters.rebuilds += 1
+            self.build_log.append(f"{name}:rebuild")
+
+        else:
+            self.counters.builds += 1
+            self.build_log.append(f"{name}:build")
 
     def _mark_paint(self, _node: Node | None) -> None:
         self._paint_dirty = True

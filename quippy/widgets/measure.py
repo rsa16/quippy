@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from ..geometry import BoxConstraints, Direction, Offset, Size
+
+
+@dataclass(frozen=True, slots=True)
+class MeasureResult:
+    """A measured size and the closure that places the measured subtree."""
+
+    size: Size
+    place: Callable[[Offset], None]
 
 
 class MeasureSession(Protocol):

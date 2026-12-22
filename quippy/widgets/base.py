@@ -44,6 +44,22 @@ class Widget(WidgetSpec):
         """Let simple widgets such as Text derive semantics from their content."""
         return None
 
+    def min_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
+        """Return the minimum natural width at the given height, if known."""
+        return 0.0
+
+    def max_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
+        """Return the maximum natural width at the given height, if known."""
+        return 0.0
+
+    def min_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
+        """Return the minimum natural height at the given width, if known."""
+        return 0.0
+
+    def max_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
+        """Return the maximum natural height at the given width, if known."""
+        return 0.0
+
 
 @dataclass(frozen=True, slots=True)
 class Leaf(Widget):

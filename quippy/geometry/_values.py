@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from .._internal import finite, non_negative
+from ._enums import Direction
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +119,14 @@ class EdgeInsets:
         for name in ("left", "top", "right", "bottom"):
             object.__setattr__(self, name, non_negative(getattr(self, name), name))
 
+    @property
+    def horizontal(self) -> float:
+        return self.left + self.right
+
+    @property
+    def vertical(self) -> float:
+        return self.top + self.bottom
+
 
 @dataclass(frozen=True, slots=True)
 class EdgeInsetsDirectional:
@@ -131,3 +140,31 @@ class EdgeInsetsDirectional:
     def __post_init__(self) -> None:
         for name in ("start", "end", "top", "bottom"):
             object.__setattr__(self, name, non_negative(getattr(self, name), name))
+
+    @property
+    def horizontal(self) -> float:
+        return self.start + self.end
+
+    @property
+    def vertical(self) -> float:
+        return self.top + self.bottom
+
+    def resolve(self, direction: Direction) -> EdgeInsets:
+        """Resolve start/end into physical left/right for ``direction``."""
+        if not isinstance(direction, Direction):
+            raise TypeError("direction must be a Direction")
+
+        if direction is Direction.RTL:
+            return EdgeInsets(
+                left=self.end,
+                top=self.top,
+                right=self.start,
+                bottom=self.bottom,
+            )
+
+        return EdgeInsets(
+            left=self.start,
+            top=self.top,
+            right=self.end,
+            bottom=self.bottom,
+        )

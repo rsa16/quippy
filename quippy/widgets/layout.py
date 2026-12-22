@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..geometry import Alignment, BoxConstraints, Offset, Size
+from ..geometry import Alignment, BoxConstraints, Direction, Offset, Size
 from ..semantics import Semantics
-from ..style import SurfaceStyle
+from ..style import Style, SurfaceStyle
 from ._compose import emit_composition, pop_composition, push_composition
 from .base import Layout, Widget
 from .measure import MeasureContext
@@ -106,4 +106,79 @@ class Box(Layout):
             dy = (size.height - child_size.height) * fy
             ctx.place(child, Offset(dx, dy))
 
+        return size
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class Directionality(Layout):
+    """Provide a committed layout direction to a single-child subtree."""
+
+    direction: Direction = Direction.LTR
+
+    @property
+    def child(self) -> Widget | None:
+        return self.children[0] if self.children else None
+
+    def __init__(
+        self,
+        direction: Direction = Direction.LTR,
+        child: Widget | None = None,
+        *,
+        children: tuple[Widget, ...] | None = None,
+        modifiers: tuple[object, ...] = (),
+        behaviors: tuple[object, ...] = (),
+        style: Style | None = None,
+        hit_slop: float = 0.0,
+        semantics: Semantics | None = None,
+    ) -> None:
+        if not isinstance(direction, Direction):
+            raise TypeError("direction must be a Direction")
+
+        if child is not None and children is not None:
+            raise TypeError("pass either child or children, not both")
+
+        if children is not None:
+            child_widgets = tuple(children)
+
+            if len(child_widgets) > 1:
+                raise ValueError("Directionality accepts at most one child")
+
+            resolved_child = child_widgets[0] if child_widgets else None
+
+        else:
+            resolved_child = child
+
+        if resolved_child is not None and not isinstance(resolved_child, Widget):
+            raise TypeError("child must be a Widget or None")
+
+        object.__setattr__(self, "direction", direction)
+        object.__setattr__(self, "children", () if resolved_child is None else (resolved_child,))
+        object.__setattr__(self, "modifiers", modifiers)
+        object.__setattr__(self, "behaviors", behaviors)
+        object.__setattr__(self, "style", style)
+        object.__setattr__(self, "hit_slop", hit_slop)
+        object.__setattr__(self, "semantics", semantics)
+        Widget.__post_init__(self)
+
+    def _with_children(self, children: tuple[Widget, ...]) -> Directionality:
+        if len(children) > 1:
+            raise ValueError("Directionality accepts at most one child")
+
+        return Directionality(
+            direction=self.direction,
+            child=children[0] if children else None,
+            modifiers=self.modifiers,
+            behaviors=self.behaviors,
+            style=self.style,
+            hit_slop=self.hit_slop,
+            semantics=self.semantics,
+        )
+
+    def measure_policy(self, ctx: MeasureContext) -> Size:
+        if not ctx.children:
+            return ctx.constraints.constrain(Size())
+
+        child = ctx.children[0]
+        size = ctx.measure(child, ctx.constraints)
+        ctx.place(child, Offset())
         return size

@@ -11,8 +11,9 @@ from ._threading import require_ui_thread
 
 
 def _check_read_phase() -> None:
-    if _state.phase == "paint":
-        raise RuntimeError("reactive reads during paint are forbidden")
+
+    if _state.phase in ("layout", "paint"):
+        raise RuntimeError(f"reactive reads during {_state.phase} are forbidden")
 
 
 class _FlushState:

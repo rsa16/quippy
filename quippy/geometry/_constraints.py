@@ -9,6 +9,18 @@ from .._internal import non_negative
 from ._values import Size
 
 
+def _non_negative_unbounded(value: float, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number")
+
+    result = float(value)
+
+    if math.isnan(result) or result < 0.0:
+        raise ValueError(f"{name} must be non-negative")
+
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class BoxConstraints:
     """The minimum and maximum width and height allowed during layout.
@@ -54,7 +66,12 @@ class BoxConstraints:
     @classmethod
     def loose(cls, width: float, height: float) -> BoxConstraints:
         """Allow any size up to this width and height."""
-        return cls(0.0, non_negative(width, "width"), 0.0, non_negative(height, "height"))
+        return cls(
+            0.0,
+            _non_negative_unbounded(width, "width"),
+            0.0,
+            _non_negative_unbounded(height, "height"),
+        )
 
     @classmethod
     def expand(cls, width: float = math.inf, height: float = math.inf) -> BoxConstraints:
@@ -76,6 +93,10 @@ class BoxConstraints:
         width = min(max(size.width, self.min_width), self.max_width)
         height = min(max(size.height, self.min_height), self.max_height)
         return Size(width, height)
+
+    def loosen(self) -> BoxConstraints:
+        """Relax the minimums to zero while keeping the maximums."""
+        return BoxConstraints(0.0, self.max_width, 0.0, self.max_height)
 
     def tighten(self, width: float | None = None, height: float | None = None) -> BoxConstraints:
         if width is not None:

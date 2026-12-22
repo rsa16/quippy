@@ -1,0 +1,267 @@
+"""Ordered layout modifiers and their measure/intrinsic hooks."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from .._internal import non_negative
+from ..geometry import (
+    Alignment,
+    BoxConstraints,
+    EdgeInsets,
+    EdgeInsetsDirectional,
+    Offset,
+)
+from ..geometry import Size as GeometrySize
+from .measure import MeasureContext, MeasureResult
+
+NextMeasure = Callable[[BoxConstraints], MeasureResult]
+IntrinsicFn = Callable[[float], float]
+
+_UNSET = object()
+
+
+def _deflate_axis(minimum: float, maximum: float, amount: float) -> tuple[float, float]:
+    if amount <= 0.0:
+        return minimum, maximum
+
+    new_minimum = max(0.0, minimum - amount)
+    new_maximum = math.inf if math.isinf(maximum) else max(0.0, maximum - amount)
+
+    return new_minimum, new_maximum
+
+
+def _subtract_axis(extent: float, amount: float) -> float:
+    if amount <= 0.0:
+        return extent
+
+    if math.isinf(extent):
+        return math.inf
+
+    return max(0.0, extent - amount)
+
+
+@dataclass(frozen=True, slots=True)
+class Modifier:
+    """An immutable interceptor evaluated outside-in around a widget's measure."""
+
+    def measure(
+        self,
+        next_measure: NextMeasure,
+        constraints: BoxConstraints,
+        ctx: MeasureContext,
+    ) -> MeasureResult:
+        return next_measure(constraints)
+
+    def min_intrinsic_width(
+        self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
+    ) -> float:
+        return next_fn(height)
+
+    def max_intrinsic_width(
+        self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
+    ) -> float:
+        return next_fn(height)
+
+    def min_intrinsic_height(
+        self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
+    ) -> float:
+        return next_fn(width)
+
+    def max_intrinsic_height(
+        self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
+    ) -> float:
+        return next_fn(width)
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class Padding(Modifier):
+    """Add non-negative insets around the inner widget."""
+
+    insets: EdgeInsets | EdgeInsetsDirectional
+
+    def __init__(
+        self,
+        insets: EdgeInsets | EdgeInsetsDirectional | object = _UNSET,
+        *,
+        padding: EdgeInsets | EdgeInsetsDirectional | object = _UNSET,
+    ) -> None:
+        if insets is not _UNSET and padding is not _UNSET:
+            raise TypeError("pass either insets or padding, not both")
+
+        value = padding if insets is _UNSET else insets
+
+        if value is _UNSET:
+            raise TypeError("Padding requires insets")
+
+        if not isinstance(value, (EdgeInsets, EdgeInsetsDirectional)):
+            raise TypeError("insets must be EdgeInsets or EdgeInsetsDirectional")
+
+        object.__setattr__(self, "insets", value)
+
+    @property
+    def padding(self) -> EdgeInsets | EdgeInsetsDirectional:
+        return self.insets
+
+    def _resolved(self, ctx: MeasureContext) -> EdgeInsets:
+        insets = self.insets
+
+        if isinstance(insets, EdgeInsetsDirectional):
+            return insets.resolve(ctx.direction)
+
+        return insets
+
+    def measure(
+        self,
+        next_measure: NextMeasure,
+        constraints: BoxConstraints,
+        ctx: MeasureContext,
+    ) -> MeasureResult:
+        insets = self._resolved(ctx)
+        horizontal = insets.horizontal
+        vertical = insets.vertical
+
+        min_width, max_width = _deflate_axis(
+            constraints.min_width, constraints.max_width, horizontal
+        )
+        min_height, max_height = _deflate_axis(
+            constraints.min_height, constraints.max_height, vertical
+        )
+        inner = next_measure(BoxConstraints(min_width, max_width, min_height, max_height))
+        size = constraints.constrain(
+            GeometrySize(inner.size.width + horizontal, inner.size.height + vertical)
+        )
+
+        def place(offset: Offset) -> None:
+            inner.place(Offset(offset.x + insets.left, offset.y + insets.top))
+
+        return MeasureResult(size, place)
+
+    def min_intrinsic_width(
+        self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
+    ) -> float:
+        insets = self._resolved(ctx)
+        return next_fn(_subtract_axis(height, insets.vertical)) + insets.horizontal
+
+    def max_intrinsic_width(
+        self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
+    ) -> float:
+        insets = self._resolved(ctx)
+        return next_fn(_subtract_axis(height, insets.vertical)) + insets.horizontal
+
+    def min_intrinsic_height(
+        self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
+    ) -> float:
+        insets = self._resolved(ctx)
+        return next_fn(_subtract_axis(width, insets.horizontal)) + insets.vertical
+
+    def max_intrinsic_height(
+        self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
+    ) -> float:
+        insets = self._resolved(ctx)
+        return next_fn(_subtract_axis(width, insets.horizontal)) + insets.vertical
+
+
+@dataclass(frozen=True, slots=True)
+class Size(Modifier):
+    """Clamp the inner widget to fixed width and/or height."""
+
+    width: float | None = None
+    height: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.width is not None:
+            object.__setattr__(self, "width", non_negative(self.width, "width"))
+
+        if self.height is not None:
+            object.__setattr__(self, "height", non_negative(self.height, "height"))
+
+    def measure(
+        self,
+        next_measure: NextMeasure,
+        constraints: BoxConstraints,
+        ctx: MeasureContext,
+    ) -> MeasureResult:
+        tightened = constraints
+
+        if self.width is not None:
+            tightened = tightened.tighten(width=self.width)
+
+        if self.height is not None:
+            tightened = tightened.tighten(height=self.height)
+
+        inner = next_measure(tightened)
+        size = tightened.constrain(inner.size)
+
+        if size == inner.size:
+            return inner
+
+        return MeasureResult(size, inner.place)
+
+    def min_intrinsic_width(
+        self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
+    ) -> float:
+        if self.width is not None:
+            return self.width
+
+        return next_fn(height)
+
+    def max_intrinsic_width(
+        self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
+    ) -> float:
+        if self.width is not None:
+            return self.width
+
+        return next_fn(height)
+
+    def min_intrinsic_height(
+        self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
+    ) -> float:
+        if self.height is not None:
+            return self.height
+
+        return next_fn(width)
+
+    def max_intrinsic_height(
+        self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
+    ) -> float:
+        if self.height is not None:
+            return self.height
+
+        return next_fn(width)
+
+
+@dataclass(frozen=True, slots=True)
+class Align(Modifier):
+    """Fill bounded space and align the inner widget within it."""
+
+    alignment: Alignment = Alignment.center
+
+    def __post_init__(self) -> None:
+
+        if not isinstance(self.alignment, Alignment):
+            raise TypeError("alignment must be an Alignment")
+
+    def measure(
+        self,
+        next_measure: NextMeasure,
+        constraints: BoxConstraints,
+        ctx: MeasureContext,
+    ) -> MeasureResult:
+        inner = next_measure(constraints.loosen())
+        width = constraints.max_width if math.isfinite(constraints.max_width) else inner.size.width
+        height = (
+            constraints.max_height if math.isfinite(constraints.max_height) else inner.size.height
+        )
+        size = constraints.constrain(GeometrySize(width, height))
+        fx = (self.alignment.x + 1.0) / 2.0
+        fy = (self.alignment.y + 1.0) / 2.0
+        dx = (size.width - inner.size.width) * fx
+        dy = (size.height - inner.size.height) * fy
+
+        def place(offset: Offset) -> None:
+            inner.place(Offset(offset.x + dx, offset.y + dy))
+
+        return MeasureResult(size, place)
