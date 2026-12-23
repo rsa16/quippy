@@ -149,6 +149,7 @@ class Node:
         "offset",
         "paint_caches",
         "parent",
+        "shaped_paragraph",
         "size",
         "state",
         "theme_used",
@@ -170,6 +171,7 @@ class Node:
         self.dirty_axes = BOTH_AXES
         self.intrinsics = (0.0, 0.0, 0.0, 0.0)
         self.measure_result: MeasureResult | None = None
+        self.shaped_paragraph: object | None = None
         self.paint_caches: dict[int, _BoundaryFragment] = {}
         self.committed_transform: tuple[float, float, float, float] = (
             1.0,

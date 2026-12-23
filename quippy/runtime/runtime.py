@@ -28,13 +28,14 @@ from ..reactive import Signal, untrack
 from ..rendering import (
     DropShadow,
     Fill,
+    GlyphRun,
     PaintState,
     PresentOutcome,
     RenderOutcome,
     UniformBorder,
 )
 from ..semantics import SemanticsNode, SemanticsTree
-from ..style import SurfaceStyle
+from ..style import SurfaceStyle, TextStyle
 from ..theme import ThemeData
 from ..widgets import (
     Box,
@@ -44,6 +45,8 @@ from ..widgets import (
     Modifier,
     Opacity,
     RepaintBoundary,
+    Text,
+    TextOverflow,
     Transform,
     Widget,
 )
@@ -512,6 +515,47 @@ class Runtime:
                         )
                     )
                     self._emit_primitive(commands, parts, command)
+
+        elif isinstance(widget, Text):
+            style = widget.style
+
+            if not isinstance(style, TextStyle) or style.color is None or style.font is None:
+                raise TypeError("Text requires a complete TextStyle")
+
+            paragraph = node.shaped_paragraph
+
+            if paragraph is None:
+                raise RuntimeError("Text node has no shaped paragraph; layout must run first")
+
+            clip = None
+
+            if widget.overflow is TextOverflow.CLIP and widget.max_lines is not None:
+                clip = self._node_rect(node, frame_offset)
+                line_box_height = getattr(paragraph, "line_box_height", None)
+
+                if not isinstance(line_box_height, (int, float)) or isinstance(
+                    line_box_height, bool
+                ):
+                    line_box_height = widget.max_lines * style.font.size * style.font.line_height
+
+                clip = Rect(
+                    clip.x,
+                    clip.y,
+                    clip.width,
+                    min(clip.height, max(float(line_box_height), 0.0)),
+                )
+
+            origin = Offset(node.offset.x - frame_offset.x, node.offset.y - frame_offset.y)
+            command = state.apply_opacity(style.color.a).flatten_command(
+                GlyphRun(
+                    paragraph=paragraph,
+                    origin=origin,
+                    color=style.color,
+                    clip=clip,
+                )
+            )
+
+            self._emit_primitive(commands, parts, command)
 
     def _now(self) -> float:
         monotonic = getattr(self.platform, "monotonic", None)

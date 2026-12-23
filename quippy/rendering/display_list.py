@@ -160,14 +160,28 @@ class PaintState:
         ):
             return command
 
-        rect = command.rect
-        new_rect = Rect(rect.x + delta.x, rect.y + delta.y, rect.width, rect.height)
         local_state = PaintState(
             clip=command.clip,
             opacity=command.opacity,
             transform=command.transform,
         )
         mapped = self.map_child_state(local_state, delta)
+
+        if isinstance(command, GlyphRun):
+            new_origin = Offset(
+                command.origin.x + delta.x,
+                command.origin.y + delta.y,
+            )
+            return replace(
+                command,
+                origin=new_origin,
+                clip=mapped.clip,
+                opacity=mapped.opacity,
+                transform=mapped.transform,
+            )
+
+        rect = command.rect
+        new_rect = Rect(rect.x + delta.x, rect.y + delta.y, rect.width, rect.height)
         return replace(
             command,
             rect=new_rect,
@@ -175,6 +189,22 @@ class PaintState:
             opacity=mapped.opacity,
             transform=mapped.transform,
         )
+
+
+def _validate_color_and_paint_state(
+    *,
+    color: object,
+    clip: object,
+    opacity: float,
+    transform: object,
+) -> tuple[float, tuple[float, float, float, float]]:
+    if not isinstance(color, Color):
+        raise TypeError("command color must be a Color")
+    if clip is not None and not isinstance(clip, Rect):
+        raise TypeError("command clip must be a Rect or None")
+
+    opacity_value, normalized_transform = _validate_opacity_and_transform(opacity, transform)
+    return opacity_value, normalized_transform
 
 
 def _validate_paint_state(
@@ -187,13 +217,13 @@ def _validate_paint_state(
 ) -> tuple[float, tuple[float, float, float, float]]:
     if not isinstance(rect, Rect):
         raise TypeError("command rect must be a Rect")
-    if not isinstance(color, Color):
-        raise TypeError("command color must be a Color")
-    if clip is not None and not isinstance(clip, Rect):
-        raise TypeError("command clip must be a Rect or None")
 
-    opacity_value, normalized_transform = _validate_opacity_and_transform(opacity, transform)
-    return opacity_value, normalized_transform
+    return _validate_color_and_paint_state(
+        color=color,
+        clip=clip,
+        opacity=opacity,
+        transform=transform,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +281,33 @@ class UniformBorder:
             raise ValueError("border width must be positive")
         object.__setattr__(self, "radius", radius)
         object.__setattr__(self, "width", width)
+        object.__setattr__(self, "opacity", opacity)
+        object.__setattr__(self, "transform", transform)
+
+
+@dataclass(frozen=True, slots=True)
+class GlyphRun:
+    """A shaped paragraph of text drawn at a local position with a chosen color."""
+
+    paragraph: Any
+    origin: Offset = field(default_factory=Offset)
+    color: Color = _OPAQUE_BLACK
+    clip: Rect | None = None
+    opacity: float = 1.0
+    transform: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0)
+
+    def __post_init__(self) -> None:
+        if self.paragraph is None:
+            raise TypeError("glyph run paragraph must not be None")
+        if not isinstance(self.origin, Offset):
+            raise TypeError("glyph run origin must be an Offset")
+
+        opacity, transform = _validate_color_and_paint_state(
+            color=self.color,
+            clip=self.clip,
+            opacity=self.opacity,
+            transform=self.transform,
+        )
         object.__setattr__(self, "opacity", opacity)
         object.__setattr__(self, "transform", transform)
 

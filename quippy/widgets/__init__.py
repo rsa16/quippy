@@ -30,6 +30,14 @@ from .modifiers import (
     Weight,
 )
 from .state import State
+from .text import (
+    ParagraphOptions,
+    ShapedParagraph,
+    Text,
+    TextAlign,
+    TextMeasurer,
+    TextOverflow,
+)
 from .theme import Theme
 
 __all__ = [
@@ -48,11 +56,17 @@ __all__ = [
     "Modifier",
     "Opacity",
     "Padding",
+    "ParagraphOptions",
     "Positioned",
     "RepaintBoundary",
     "Row",
+    "ShapedParagraph",
     "Size",
     "State",
+    "Text",
+    "TextAlign",
+    "TextMeasurer",
+    "TextOverflow",
     "Theme",
     "Transform",
     "Weight",

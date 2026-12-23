@@ -59,6 +59,7 @@ class LayoutNode(Protocol):
     dirty_axes: int
     intrinsics: tuple[float, float, float, float]
     measure_result: MeasureResult | None
+    shaped_paragraph: object | None
     size: Size
     offset: Offset
 
@@ -480,6 +481,9 @@ class _MeasureSession:
             cast(LayoutNode, child), index, width, self._node.direction
         )
 
+    def record_shaped_paragraph(self, handle: object) -> None:
+        self._node.shaped_paragraph = handle
+
 
 class _IntrinsicSession:
     """Read-only session used while a leaf computes an intrinsic on demand."""
@@ -508,3 +512,6 @@ class _IntrinsicSession:
         index = 2 if minimum else 3
 
         return self._layout_pass._intrinsic(cast(LayoutNode, child), index, width, self._direction)
+
+    def record_shaped_paragraph(self, handle: object) -> None:
+        raise LayoutError("cannot record a shaped paragraph during intrinsic queries")

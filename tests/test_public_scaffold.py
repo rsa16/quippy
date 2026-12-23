@@ -53,6 +53,7 @@ PUBLIC_PACKAGE_INTERFACES = {
     "quippy.rendering": {
         "DropShadow",
         "Fill",
+        "GlyphRun",
         "PaintState",
         "PresentOutcome",
         "RenderOutcome",
@@ -75,11 +76,17 @@ PUBLIC_PACKAGE_INTERFACES = {
         "Modifier",
         "Opacity",
         "Padding",
+        "ParagraphOptions",
         "Positioned",
         "RepaintBoundary",
         "Row",
+        "ShapedParagraph",
         "Size",
         "State",
+        "Text",
+        "TextAlign",
+        "TextMeasurer",
+        "TextOverflow",
         "Theme",
         "Transform",
         "Weight",
@@ -89,6 +96,10 @@ PUBLIC_PACKAGE_INTERFACES = {
     "quippy.platform": {"CloseEvent", "ResizeEvent", "ScaleEvent"},
     "quippy.testing": {
         "FakePlatformBackend",
+        "FixedLineBox",
+        "FixedShapedParagraph",
+        "FixedTextCall",
+        "FixedTextMeasurer",
         "HarnessCounters",
         "RecordingRendererBackend",
         "TestHarness",
@@ -113,7 +124,7 @@ PUBLIC_SUBMODULE_INTERFACES = {
         },
     },
     "quippy.rendering": {
-        "display_list": {"DropShadow", "Fill", "PaintState", "UniformBorder"},
+        "display_list": {"DropShadow", "Fill", "GlyphRun", "PaintState", "UniformBorder"},
         "backend": {"PresentOutcome", "RenderOutcome"},
     },
     "quippy.widgets": {
@@ -133,6 +144,14 @@ PUBLIC_SUBMODULE_INTERFACES = {
             "Transform",
             "Weight",
         },
+        "text": {
+            "ParagraphOptions",
+            "ShapedParagraph",
+            "Text",
+            "TextAlign",
+            "TextMeasurer",
+            "TextOverflow",
+        },
         "theme": {"Theme"},
     },
     "quippy.runtime": {
@@ -143,7 +162,14 @@ PUBLIC_SUBMODULE_INTERFACES = {
         "events": {"CloseEvent", "ResizeEvent", "ScaleEvent"},
     },
     "quippy.testing": {
-        "fakes": {"FakePlatformBackend", "RecordingRendererBackend"},
+        "fakes": {
+            "FakePlatformBackend",
+            "FixedLineBox",
+            "FixedShapedParagraph",
+            "FixedTextCall",
+            "FixedTextMeasurer",
+            "RecordingRendererBackend",
+        },
         "harness": {"HarnessCounters", "TestHarness"},
     },
 }

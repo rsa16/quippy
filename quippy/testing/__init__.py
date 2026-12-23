@@ -11,11 +11,22 @@ Usage:
     assert harness.last_display_list == ()
 """
 
-from .fakes import FakePlatformBackend, RecordingRendererBackend
+from .fakes import (
+    FakePlatformBackend,
+    FixedLineBox,
+    FixedShapedParagraph,
+    FixedTextCall,
+    FixedTextMeasurer,
+    RecordingRendererBackend,
+)
 from .harness import HarnessCounters, TestHarness
 
 __all__ = [
     "FakePlatformBackend",
+    "FixedLineBox",
+    "FixedShapedParagraph",
+    "FixedTextCall",
+    "FixedTextMeasurer",
     "HarnessCounters",
     "RecordingRendererBackend",
     "TestHarness",

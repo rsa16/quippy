@@ -31,6 +31,8 @@ class MeasureSession(Protocol):
 
     def intrinsic_height(self, child: Any, width: float, *, minimum: bool) -> float: ...
 
+    def record_shaped_paragraph(self, handle: object) -> None: ...
+
 
 class MeasureContext:
     """The layout API used to measure and place each child once."""
@@ -69,3 +71,6 @@ class MeasureContext:
 
     def max_intrinsic_height(self, child: Any, width: float = 0.0) -> float:
         return self._session.intrinsic_height(child, width, minimum=False)
+
+    def record_shaped_paragraph(self, handle: object) -> None:
+        self._session.record_shaped_paragraph(handle)

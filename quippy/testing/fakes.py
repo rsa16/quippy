@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import math
+import re
+from dataclasses import dataclass
 from typing import Any
 
+from ..geometry import BoxConstraints, Direction, Rect, Size
 from ..platform.events import CloseEvent, ResizeEvent, ScaleEvent
 from ..rendering import PresentOutcome, RenderOutcome
-from ..style import Color
+from ..style import Color, TextStyle
+from ..widgets.text import ParagraphOptions, TextAlign, TextOverflow
 
 
 def _physical_extent(
@@ -206,6 +210,298 @@ class FakePlatformBackend:
 
     def surface_descriptor(self) -> str:
         return "fake-surface"
+
+
+@dataclass(frozen=True, slots=True)
+class FixedLineBox:
+    """A deterministic line box produced by ``FixedTextMeasurer``."""
+
+    text: str
+    rect: Rect
+    baseline: float
+
+
+@dataclass(frozen=True, slots=True)
+class FixedTextCall:
+    """A recorded call to a ``FixedTextMeasurer`` measure or shape method."""
+
+    text: str
+    style: TextStyle
+    paragraph: ParagraphOptions
+    constraints: BoxConstraints
+    direction: Direction
+
+
+@dataclass(frozen=True, slots=True)
+class FixedShapedParagraph:
+    """A deterministic opaque shaped-paragraph handle for harness tests."""
+
+    text: str
+    size: Size
+    lines: tuple[FixedLineBox, ...]
+    align: str
+    ellipsized: bool = False
+    clipped: bool = False
+
+    @property
+    def line_count(self) -> int:
+        return len(self.lines)
+
+    @property
+    def line_box_height(self) -> float:
+        return sum(line.rect.height for line in self.lines)
+
+
+def _fixed_positive_metric(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number")
+    metric = float(value)
+    if not math.isfinite(metric) or metric <= 0.0:
+        raise ValueError(f"{name} must be finite and positive")
+    return metric
+
+
+def _fixed_align(text_align: TextAlign, direction: Direction) -> str:
+    if text_align is TextAlign.CENTER:
+        return "center"
+    if direction is Direction.RTL:
+        return "right" if text_align is TextAlign.START else "left"
+    return "left" if text_align is TextAlign.START else "right"
+
+
+_WHITESPACE_OR_WORD = re.compile(r"\s+|\S+")
+
+
+class FixedTextMeasurer:
+    """A deterministic fixed-metric text measurer for harness tests."""
+
+    def __init__(self, *, char_width: float = 8.0, line_height: float = 16.0) -> None:
+        self.char_width = _fixed_positive_metric(char_width, "char_width")
+        self.line_height = _fixed_positive_metric(line_height, "line_height")
+        self.measure_calls: list[FixedTextCall] = []
+        self.shape_calls: list[FixedTextCall] = []
+
+    def _wrap(self, text: str, wrap: bool, wrap_width: float | None) -> list[str]:
+        lines: list[str] = []
+
+        for hard_line in text.split("\n"):
+            if not wrap or wrap_width is None:
+                lines.append(hard_line)
+                continue
+
+            if hard_line == "":
+                lines.append("")
+                continue
+
+            max_chars = math.floor(wrap_width / self.char_width + 1e-9)
+            current = ""
+            for match in _WHITESPACE_OR_WORD.finditer(hard_line):
+                token = match.group(0)
+                if token.isspace():
+                    if current and len(current) + len(token) > max_chars:
+                        stripped = current.rstrip()
+                        lines.append(stripped if stripped else current)
+                        current = ""
+                    else:
+                        current += token
+                elif not current:
+                    current = token
+                elif len(current) + len(token) <= max_chars:
+                    current += token
+                else:
+                    stripped = current.rstrip()
+                    lines.append(stripped if stripped else current)
+                    current = token
+            lines.append(current)
+
+        return lines
+
+    def _apply_cap(
+        self,
+        lines: list[str],
+        paragraph: ParagraphOptions,
+        max_chars: int | None,
+    ) -> tuple[list[str], bool, bool]:
+        if paragraph.max_lines is None or len(lines) <= paragraph.max_lines:
+            return lines, False, False
+
+        capped = lines[: paragraph.max_lines]
+
+        if paragraph.overflow is TextOverflow.CLIP:
+            return capped, False, True
+
+        last = capped[-1]
+        if max_chars is not None:
+            last = "…" if max_chars <= 0 else last[: max_chars - 1] + "…"
+        else:
+            last = last + "…"
+
+        return [*capped[:-1], last], True, False
+
+    def _wrapped_lines(
+        self,
+        text: str,
+        paragraph: ParagraphOptions,
+        wrap_width: float | None,
+    ) -> tuple[list[str], bool, bool]:
+        max_chars = (
+            math.floor(wrap_width / self.char_width + 1e-9) if wrap_width is not None else None
+        )
+        lines = self._wrap(text, paragraph.wrap, wrap_width)
+        return self._apply_cap(lines, paragraph, max_chars)
+
+    def _layout(
+        self,
+        text: str,
+        style: TextStyle,
+        paragraph: ParagraphOptions,
+        constraints: BoxConstraints,
+        direction: Direction,
+    ) -> FixedShapedParagraph:
+        if not isinstance(direction, Direction):
+            raise TypeError("direction must be a Direction")
+        wrap_width = (
+            constraints.max_width
+            if paragraph.wrap and math.isfinite(constraints.max_width)
+            else None
+        )
+        lines, ellipsized, clipped = self._wrapped_lines(text, paragraph, wrap_width)
+        natural_width = max((len(line) * self.char_width for line in lines), default=0.0)
+        height = len(lines) * self.line_height
+        settled = constraints.constrain(Size(natural_width, height))
+        align = _fixed_align(paragraph.text_align, direction)
+        boxes: list[FixedLineBox] = []
+
+        for index, line in enumerate(lines):
+            line_width = len(line) * self.char_width
+            if align == "center":
+                x = (settled.width - line_width) / 2.0
+            elif align == "right":
+                x = settled.width - line_width
+            else:
+                x = 0.0
+            y = index * self.line_height
+            boxes.append(
+                FixedLineBox(
+                    text=line,
+                    rect=Rect(x, y, line_width, self.line_height),
+                    baseline=y + self.line_height,
+                )
+            )
+
+        return FixedShapedParagraph(
+            text=text,
+            size=settled,
+            lines=tuple(boxes),
+            align=align,
+            ellipsized=ellipsized,
+            clipped=clipped,
+        )
+
+    def _record(
+        self,
+        log: list[FixedTextCall],
+        text: str,
+        style: TextStyle,
+        paragraph: ParagraphOptions,
+        constraints: BoxConstraints,
+        direction: Direction,
+    ) -> None:
+        log.append(
+            FixedTextCall(
+                text=text,
+                style=style,
+                paragraph=paragraph,
+                constraints=constraints,
+                direction=direction,
+            )
+        )
+
+    def min_intrinsic_width(
+        self,
+        text: str,
+        style: TextStyle,
+        paragraph: ParagraphOptions,
+        height: float,
+        direction: Direction,
+    ) -> float:
+        if not paragraph.wrap:
+            return self.max_intrinsic_width(text, style, paragraph, height, direction)
+
+        lines = text.split("\n")
+        lines, _, _ = self._apply_cap(lines, paragraph, None)
+        longest = 0
+
+        for line in lines:
+            words = line.split()
+            if not words and line:
+                longest = max(longest, len(line))
+            for word in words:
+                longest = max(longest, len(word))
+
+        return longest * self.char_width
+
+    def max_intrinsic_width(
+        self,
+        text: str,
+        style: TextStyle,
+        paragraph: ParagraphOptions,
+        height: float,
+        direction: Direction,
+    ) -> float:
+        lines = text.split("\n")
+        lines, _, _ = self._apply_cap(lines, paragraph, None)
+        widest = max((len(line) for line in lines), default=0)
+        return widest * self.char_width
+
+    def _intrinsic_height(self, text: str, paragraph: ParagraphOptions, width: float) -> float:
+        wrap_width: float | None = None
+        if paragraph.wrap and math.isfinite(width):
+            wrap_width = width
+        lines, _, _ = self._wrapped_lines(text, paragraph, wrap_width)
+        return len(lines) * self.line_height
+
+    def min_intrinsic_height(
+        self,
+        text: str,
+        style: TextStyle,
+        paragraph: ParagraphOptions,
+        width: float,
+        direction: Direction,
+    ) -> float:
+        return self._intrinsic_height(text, paragraph, width)
+
+    def max_intrinsic_height(
+        self,
+        text: str,
+        style: TextStyle,
+        paragraph: ParagraphOptions,
+        width: float,
+        direction: Direction,
+    ) -> float:
+        return self._intrinsic_height(text, paragraph, width)
+
+    def measure(
+        self,
+        text: str,
+        style: TextStyle,
+        paragraph: ParagraphOptions,
+        constraints: BoxConstraints,
+        direction: Direction,
+    ) -> Size:
+        self._record(self.measure_calls, text, style, paragraph, constraints, direction)
+        return self._layout(text, style, paragraph, constraints, direction).size
+
+    def shape(
+        self,
+        text: str,
+        style: TextStyle,
+        paragraph: ParagraphOptions,
+        constraints: BoxConstraints,
+        direction: Direction,
+    ) -> FixedShapedParagraph:
+        self._record(self.shape_calls, text, style, paragraph, constraints, direction)
+        return self._layout(text, style, paragraph, constraints, direction)
 
 
 class RecordingRendererBackend:
