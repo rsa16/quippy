@@ -128,7 +128,7 @@ class Runtime:
             self._mark_paint(node)
 
         if effects.semantics:
-            self._mark_semantics(node)
+            self._mark_semantics()
 
     def _mark_layout(self, node: Node | None, *, axes: int = 3) -> None:
         target = node if node is not None else self.root
@@ -157,7 +157,7 @@ class Runtime:
     def _invalidate_paint_caches(self, node: Node | None) -> None:
         invalidate_paint_caches(node)
 
-    def _mark_semantics(self, _node: Node | None) -> None:
+    def _mark_semantics(self) -> None:
         self._semantics_dirty = True
         self._paint_dirty = True
 

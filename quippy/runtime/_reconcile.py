@@ -80,7 +80,7 @@ def _theme_source_changed(old_source: object, new_source: object) -> bool:
     if old_source is new_source:
         return False
     if isinstance(old_source, Signal) or isinstance(new_source, Signal):
-        return old_source is not new_source
+        return True
 
     return not values_equal(old_source, new_source)
 
@@ -373,8 +373,8 @@ class Reconciler:
                 raise
             self._on_dirty(DirtyEffects(layout=True), replacement)
 
-            if parent_layout_changed and parent is not None:
-                self._on_dirty(DirtyEffects(layout=True), parent)
+            if parent_layout_changed:
+                self._mark_parent_layout_dirty(replacement)
 
             return replacement
 
@@ -429,8 +429,8 @@ class Reconciler:
 
         self._emit_effects(change.effects, node)
 
-        if parent_layout_changed and node.parent is not None:
-            self._on_dirty(DirtyEffects(layout=True), node.parent)
+        if parent_layout_changed:
+            self._mark_parent_layout_dirty(node)
 
         if change.props_changed:
             assert node.composition_effect is not None
@@ -446,17 +446,18 @@ class Reconciler:
         *,
         parent_layout_changed: bool,
     ) -> Node:
-        theme_changed = isinstance(old_widget, Theme) and (
-            isinstance(new_widget, Theme)
-            and _theme_source_changed(old_widget.theme, new_widget.theme)
-        )
+        if isinstance(old_widget, Theme):
+            assert isinstance(new_widget, Theme)
+            theme_changed = _theme_source_changed(old_widget.theme, new_widget.theme)
+        else:
+            theme_changed = False
         change = classify_widget_change(old_widget, new_widget)
         node.widget = new_widget
         self._emit_effects(change.effects, node)
         theme_readers = self._theme_readers_under(node) if theme_changed else []
 
-        if parent_layout_changed and node.parent is not None:
-            self._on_dirty(DirtyEffects(layout=True), node.parent)
+        if parent_layout_changed:
+            self._mark_parent_layout_dirty(node)
 
         old_count = len(node.children)
         new_children = new_widget.children
@@ -500,8 +501,8 @@ class Reconciler:
         node.widget = new_widget
         self._emit_effects(change.effects, node)
 
-        if parent_layout_changed and node.parent is not None:
-            self._on_dirty(DirtyEffects(layout=True), node.parent)
+        if parent_layout_changed:
+            self._mark_parent_layout_dirty(node)
 
         return node
 
@@ -509,6 +510,12 @@ class Reconciler:
 
         if effects:
             self._on_dirty(effects, node)
+
+    def _mark_parent_layout_dirty(self, node: Node) -> None:
+        parent = node.parent
+
+        if parent is not None:
+            self._on_dirty(DirtyEffects(layout=True), parent)
 
 
 def _widget_fields_equal(

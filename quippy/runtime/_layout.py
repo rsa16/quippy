@@ -34,6 +34,11 @@ WIDTH_AXIS = 1
 HEIGHT_AXIS = 2
 BOTH_AXES = WIDTH_AXIS | HEIGHT_AXIS
 
+_MIN_WIDTH_INDEX = 0
+_MAX_WIDTH_INDEX = 1
+_MIN_HEIGHT_INDEX = 2
+_MAX_HEIGHT_INDEX = 3
+
 _INTRINSIC_NAMES = (
     "min_intrinsic_width",
     "max_intrinsic_width",
@@ -70,7 +75,43 @@ def typed_modifiers(widget: Widget) -> tuple[Modifier, ...]:
 
 
 def _intrinsic_index(*, width: bool, minimum: bool) -> int:
-    return (0 if width else 2) + (0 if minimum else 1)
+    if width:
+        return _MIN_WIDTH_INDEX if minimum else _MAX_WIDTH_INDEX
+    return _MIN_HEIGHT_INDEX if minimum else _MAX_HEIGHT_INDEX
+
+
+def _query_child_intrinsic(
+    layout_pass: LayoutPass,
+    child: Any,
+    *,
+    width: bool,
+    minimum: bool,
+    argument: float,
+    direction: Direction,
+) -> float:
+    index = _intrinsic_index(width=width, minimum=minimum)
+    return layout_pass._intrinsic(cast(LayoutNode, child), index, argument, direction)
+
+
+def _intrinsic_constraints(is_width: bool, value: float) -> BoxConstraints:
+    if is_width:
+        return (
+            BoxConstraints(0.0, math.inf, value, value)
+            if math.isfinite(value)
+            else BoxConstraints()
+        )
+    return BoxConstraints(value, value, 0.0, math.inf) if math.isfinite(value) else BoxConstraints()
+
+
+def _wrap_intrinsic_hook(
+    hook: Any,
+    next_fn: Callable[[float], float],
+    ctx: MeasureContext,
+) -> Callable[[float], float]:
+    def wrapped(inner_argument: float) -> float:
+        return float(hook(next_fn, inner_argument, ctx))
+
+    return wrapped
 
 
 def mark_layout_dirty(node: LayoutNode, axes: int = BOTH_AXES) -> None:
@@ -176,12 +217,7 @@ class LayoutPass:
 
         return self._measure_node(node, constraints, direction)
 
-    def _measure_node(
-        self,
-        node: LayoutNode,
-        constraints: BoxConstraints,
-        direction: Direction,
-    ) -> MeasureResult:
+    def _validate_modifier_placement(self, node: LayoutNode) -> None:
         if any(isinstance(modifier, Weight) for modifier in node.widget.modifiers):
             parent = node.parent
             if parent is None or not isinstance(parent.widget, (Row, Column)):
@@ -196,6 +232,14 @@ class LayoutPass:
             parent = node.parent
             if parent is None or not isinstance(parent.widget, Box):
                 raise LayoutError("Positioned is only valid as a direct child of Box")
+
+    def _measure_node(
+        self,
+        node: LayoutNode,
+        constraints: BoxConstraints,
+        direction: Direction,
+    ) -> MeasureResult:
+        self._validate_modifier_placement(node)
 
         if not isinstance(node.widget, Composite):
             self._record_measure()
@@ -310,10 +354,10 @@ class LayoutPass:
         size = node.content_size
         direction = node.direction
         return (
-            self._compute_node_intrinsic(node, 0, size.height, direction=direction),
-            self._compute_node_intrinsic(node, 1, size.height, direction=direction),
-            self._compute_node_intrinsic(node, 2, size.width, direction=direction),
-            self._compute_node_intrinsic(node, 3, size.width, direction=direction),
+            self._compute_node_intrinsic(node, _MIN_WIDTH_INDEX, size.height, direction=direction),
+            self._compute_node_intrinsic(node, _MAX_WIDTH_INDEX, size.height, direction=direction),
+            self._compute_node_intrinsic(node, _MIN_HEIGHT_INDEX, size.width, direction=direction),
+            self._compute_node_intrinsic(node, _MAX_HEIGHT_INDEX, size.width, direction=direction),
         )
 
     def _intrinsic(
@@ -340,68 +384,62 @@ class LayoutPass:
     ) -> float:
         name = _INTRINSIC_NAMES[index]
         widget = node.widget
-        is_width = index < 2
-
-        def query_constraints(value: float) -> BoxConstraints:
-            if is_width:
-                return (
-                    BoxConstraints(0.0, math.inf, value, value)
-                    if math.isfinite(value)
-                    else BoxConstraints()
-                )
-            return (
-                BoxConstraints(value, value, 0.0, math.inf)
-                if math.isfinite(value)
-                else BoxConstraints()
-            )
-
-        constraints = query_constraints(argument)
+        is_width = index in (_MIN_WIDTH_INDEX, _MAX_WIDTH_INDEX)
         ctx = MeasureContext(
             _IntrinsicSession(self, node, direction),
-            constraints,
+            _intrinsic_constraints(is_width, argument),
             text_measurer=self._text_measurer,
             direction=direction,
         )
-        method = getattr(type(widget), name, None)
-        base_method = getattr(Widget, name)
 
         def base_fn(arg: float) -> float:
-            if method is not None and method is not base_method:
-                return float(method(widget, arg, ctx))
-
-            if isinstance(widget, Leaf):
-                leaf_constraints = query_constraints(arg)
-                leaf_ctx = MeasureContext(
-                    _IntrinsicSession(self, node, direction),
-                    leaf_constraints,
-                    text_measurer=self._text_measurer,
-                    direction=direction,
-                )
-                measured = widget.measure(leaf_ctx)
-
-                if not isinstance(measured, Size):
-                    raise LayoutError("Leaf.measure must return a Size")
-
-                return measured.width if is_width else measured.height
-
-            return node.content_size.width if is_width else node.content_size.height
+            return self._base_intrinsic(
+                node,
+                name,
+                arg,
+                ctx=ctx,
+                is_width=is_width,
+                direction=direction,
+            )
 
         fn: Callable[[float], float] = base_fn
         for modifier in reversed(typed_modifiers(widget)):
-            hook = getattr(modifier, name)
-            next_fn = fn
-
-            def wrapped(
-                inner_argument: float,
-                *,
-                _hook: Any = hook,
-                _next_fn: Callable[[float], float] = next_fn,
-            ) -> float:
-                return float(_hook(_next_fn, inner_argument, ctx))
-
-            fn = wrapped
+            fn = _wrap_intrinsic_hook(getattr(modifier, name), fn, ctx)
 
         return float(fn(argument))
+
+    def _base_intrinsic(
+        self,
+        node: LayoutNode,
+        name: str,
+        argument: float,
+        *,
+        ctx: MeasureContext,
+        is_width: bool,
+        direction: Direction,
+    ) -> float:
+        widget = node.widget
+        method = getattr(type(widget), name, None)
+        base_method = getattr(Widget, name)
+
+        if method is not None and method is not base_method:
+            return float(method(widget, argument, ctx))
+
+        if isinstance(widget, Leaf):
+            leaf_ctx = MeasureContext(
+                _IntrinsicSession(self, node, direction),
+                _intrinsic_constraints(is_width, argument),
+                text_measurer=self._text_measurer,
+                direction=direction,
+            )
+            measured = widget.measure(leaf_ctx)
+
+            if not isinstance(measured, Size):
+                raise LayoutError("Leaf.measure must return a Size")
+
+            return measured.width if is_width else measured.height
+
+        return node.content_size.width if is_width else node.content_size.height
 
 
 class _MeasureSession:
@@ -452,17 +490,23 @@ class _MeasureSession:
         self.placements[key] = offset
 
     def intrinsic_width(self, child: Any, height: float = 0.0, *, minimum: bool) -> float:
-        index = _intrinsic_index(width=True, minimum=minimum)
-
-        return self._layout_pass._intrinsic(
-            cast(LayoutNode, child), index, height, self._node.direction
+        return _query_child_intrinsic(
+            self._layout_pass,
+            child,
+            width=True,
+            minimum=minimum,
+            argument=height,
+            direction=self._node.direction,
         )
 
     def intrinsic_height(self, child: Any, width: float = 0.0, *, minimum: bool) -> float:
-        index = _intrinsic_index(width=False, minimum=minimum)
-
-        return self._layout_pass._intrinsic(
-            cast(LayoutNode, child), index, width, self._node.direction
+        return _query_child_intrinsic(
+            self._layout_pass,
+            child,
+            width=False,
+            minimum=minimum,
+            argument=width,
+            direction=self._node.direction,
         )
 
     def record_shaped_paragraph(self, handle: object) -> None:
@@ -488,14 +532,24 @@ class _IntrinsicSession:
         raise LayoutError("place is not available during intrinsic queries")
 
     def intrinsic_width(self, child: Any, height: float = 0.0, *, minimum: bool) -> float:
-        index = _intrinsic_index(width=True, minimum=minimum)
-
-        return self._layout_pass._intrinsic(cast(LayoutNode, child), index, height, self._direction)
+        return _query_child_intrinsic(
+            self._layout_pass,
+            child,
+            width=True,
+            minimum=minimum,
+            argument=height,
+            direction=self._direction,
+        )
 
     def intrinsic_height(self, child: Any, width: float = 0.0, *, minimum: bool) -> float:
-        index = _intrinsic_index(width=False, minimum=minimum)
-
-        return self._layout_pass._intrinsic(cast(LayoutNode, child), index, width, self._direction)
+        return _query_child_intrinsic(
+            self._layout_pass,
+            child,
+            width=False,
+            minimum=minimum,
+            argument=width,
+            direction=self._direction,
+        )
 
     def record_shaped_paragraph(self, handle: object) -> None:
         raise LayoutError("cannot record a shaped paragraph during intrinsic queries")
