@@ -74,8 +74,7 @@ class PaintState:
     transform: tuple[float, float, float, float] = _IDENTITY_TRANSFORM
 
     def __post_init__(self) -> None:
-        if self.clip is not None and not isinstance(self.clip, Rect):
-            raise TypeError("paint state clip must be a Rect or None")
+        _validate_clip(self.clip, "paint state clip must be a Rect or None")
 
         opacity, transform = _validate_opacity_and_transform(self.opacity, self.transform)
         object.__setattr__(self, "opacity", opacity)
@@ -114,14 +113,17 @@ class PaintState:
             ),
         )
 
-    def map_child_state(self, child: PaintState, delta: Offset) -> PaintState:
-        """Map a child-frame paint state into this frame's output."""
-        if (
+    def _is_identity(self, delta: Offset) -> bool:
+        return (
             self.clip is None
             and self.opacity == 1.0
             and self.transform == _IDENTITY_TRANSFORM
             and delta == Offset()
-        ):
+        )
+
+    def map_child_state(self, child: PaintState, delta: Offset) -> PaintState:
+        """Map a child-frame paint state into this frame's output."""
+        if self._is_identity(delta):
             return child
 
         local_scale_x, local_scale_y, local_tx, local_ty = child.transform
@@ -152,12 +154,7 @@ class PaintState:
         if delta is None:
             delta = Offset()
 
-        if (
-            self.clip is None
-            and self.opacity == 1.0
-            and self.transform == _IDENTITY_TRANSFORM
-            and delta == Offset()
-        ):
+        if self._is_identity(delta):
             return command
 
         local_state = PaintState(
@@ -191,7 +188,12 @@ class PaintState:
         )
 
 
-def _validate_color_and_paint_state(
+def _validate_clip(clip: object, message: str) -> None:
+    if clip is not None and not isinstance(clip, Rect):
+        raise TypeError(message)
+
+
+def _validate_command_paint_state(
     *,
     color: object,
     clip: object,
@@ -200,8 +202,7 @@ def _validate_color_and_paint_state(
 ) -> tuple[float, tuple[float, float, float, float]]:
     if not isinstance(color, Color):
         raise TypeError("command color must be a Color")
-    if clip is not None and not isinstance(clip, Rect):
-        raise TypeError("command clip must be a Rect or None")
+    _validate_clip(clip, "command clip must be a Rect or None")
 
     opacity_value, normalized_transform = _validate_opacity_and_transform(opacity, transform)
     return opacity_value, normalized_transform
@@ -218,7 +219,7 @@ def _validate_paint_state(
     if not isinstance(rect, Rect):
         raise TypeError("command rect must be a Rect")
 
-    return _validate_color_and_paint_state(
+    return _validate_command_paint_state(
         color=color,
         clip=clip,
         opacity=opacity,
@@ -239,7 +240,7 @@ class Fill:
     color: Color = _OPAQUE_BLACK
     clip: Rect | None = None
     opacity: float = 1.0
-    transform: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0)
+    transform: tuple[float, float, float, float] = _IDENTITY_TRANSFORM
 
     def __post_init__(self) -> None:
         opacity, transform = _validate_paint_state(
@@ -265,7 +266,7 @@ class UniformBorder:
     color: Color = _OPAQUE_BLACK
     clip: Rect | None = None
     opacity: float = 1.0
-    transform: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0)
+    transform: tuple[float, float, float, float] = _IDENTITY_TRANSFORM
 
     def __post_init__(self) -> None:
         opacity, transform = _validate_paint_state(
@@ -294,7 +295,7 @@ class GlyphRun:
     color: Color = _OPAQUE_BLACK
     clip: Rect | None = None
     opacity: float = 1.0
-    transform: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0)
+    transform: tuple[float, float, float, float] = _IDENTITY_TRANSFORM
 
     def __post_init__(self) -> None:
         if self.paragraph is None:
@@ -302,7 +303,7 @@ class GlyphRun:
         if not isinstance(self.origin, Offset):
             raise TypeError("glyph run origin must be an Offset")
 
-        opacity, transform = _validate_color_and_paint_state(
+        opacity, transform = _validate_command_paint_state(
             color=self.color,
             clip=self.clip,
             opacity=self.opacity,
@@ -323,7 +324,7 @@ class DropShadow:
     color: Color = _OPAQUE_BLACK
     clip: Rect | None = None
     opacity: float = 1.0
-    transform: tuple[float, float, float, float] = (1.0, 1.0, 0.0, 0.0)
+    transform: tuple[float, float, float, float] = _IDENTITY_TRANSFORM
 
     def __post_init__(self) -> None:
         opacity, transform = _validate_paint_state(
