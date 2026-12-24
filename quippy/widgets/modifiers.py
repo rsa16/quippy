@@ -1,4 +1,4 @@
-"""Ordered layout modifiers and their measure/intrinsic hooks."""
+"""Ordered layout modifiers and their measure/intrinsic and paint-state hooks."""
 
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ from ..geometry import (
     EdgeInsets,
     EdgeInsetsDirectional,
     Offset,
+    Rect,
 )
 from ..geometry import Size as GeometrySize
+from ..rendering import PaintState
 from .measure import MeasureContext, MeasureResult
 
 NextMeasure = Callable[[BoxConstraints], MeasureResult]
@@ -74,6 +76,9 @@ class Modifier:
         self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
     ) -> float:
         return next_fn(width)
+
+    def _apply_paint_state(self, state: PaintState, rect: Rect) -> PaintState:
+        return state
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -352,6 +357,9 @@ class Opacity(Modifier):
 
         object.__setattr__(self, "opacity", value)
 
+    def _apply_paint_state(self, state: PaintState, rect: Rect) -> PaintState:
+        return state.apply_opacity(self.opacity)
+
 
 @dataclass(frozen=True, slots=True)
 class Transform(Modifier):
@@ -391,10 +399,26 @@ class Transform(Modifier):
 
         object.__setattr__(self, "scale", (scale_x, scale_y))
 
+    def _apply_paint_state(self, state: PaintState, rect: Rect) -> PaintState:
+        scale_x, scale_y = self.scale
+        effective_x = self.translation.x + self.translation_fraction.x * rect.width
+        effective_y = self.translation.y + self.translation_fraction.y * rect.height
+        origin_x = rect.x + (self.origin.x + 1.0) / 2.0 * rect.width
+        origin_y = rect.y + (self.origin.y + 1.0) / 2.0 * rect.height
+        return state.apply_transform(
+            scale_x,
+            scale_y,
+            origin_x * (1.0 - scale_x) + effective_x,
+            origin_y * (1.0 - scale_y) + effective_y,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Clip(Modifier):
     """Keep painting and hit testing inside the node's layout box."""
+
+    def _apply_paint_state(self, state: PaintState, rect: Rect) -> PaintState:
+        return state.apply_clip(rect)
 
 
 @dataclass(frozen=True, slots=True)

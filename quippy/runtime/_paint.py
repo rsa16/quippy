@@ -14,7 +14,7 @@ from typing import Any
 
 from ..geometry import Offset, Rect
 from ..rendering import PaintState
-from ..widgets import Clip, Opacity, RepaintBoundary, Transform
+from ..widgets import RepaintBoundary
 from ._layout import typed_modifiers
 from ._reconcile import Node
 from .snapshots import MutableCounters
@@ -163,15 +163,7 @@ class PaintPass:
                     )
                 return
 
-            if isinstance(modifier, Opacity):
-                state = state.apply_opacity(modifier.opacity)
-
-            elif isinstance(modifier, Transform):
-                matrix = self._transform_matrix(modifier, node_rect(node, frame_offset))
-                state = state.apply_transform(*matrix)
-
-            elif isinstance(modifier, Clip):
-                state = state.apply_clip(node_rect(node, frame_offset))
+            state = modifier._apply_paint_state(state, node_rect(node, frame_offset))
 
         self._record_paint_state(node, state, collected)
 
@@ -179,23 +171,6 @@ class PaintPass:
 
         for child in node.children:
             self._paint_node(child, state, frame_offset, commands, collected, parts)
-
-    def _transform_matrix(
-        self,
-        modifier: Transform,
-        rect: Rect,
-    ) -> tuple[float, float, float, float]:
-        scale_x, scale_y = modifier.scale
-        effective_x = modifier.translation.x + modifier.translation_fraction.x * rect.width
-        effective_y = modifier.translation.y + modifier.translation_fraction.y * rect.height
-        origin_x = rect.x + (modifier.origin.x + 1.0) / 2.0 * rect.width
-        origin_y = rect.y + (modifier.origin.y + 1.0) / 2.0 * rect.height
-        return (
-            scale_x,
-            scale_y,
-            origin_x * (1.0 - scale_x) + effective_x,
-            origin_y * (1.0 - scale_y) + effective_y,
-        )
 
     def _emit_boundary(
         self,

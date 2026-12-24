@@ -9,6 +9,7 @@ import pytest
 from quippy import App
 from quippy.geometry import Alignment, EdgeInsets, Offset, Rect, Size
 from quippy.reactive import Signal
+from quippy.rendering import PaintState
 from quippy.style import Color, SurfaceStyle
 from quippy.testing import TestHarness
 from quippy.widgets import (
@@ -16,6 +17,7 @@ from quippy.widgets import (
     Clip,
     Composite,
     Leaf,
+    Modifier,
     Opacity,
     Padding,
     Positioned,
@@ -81,6 +83,35 @@ def test_opacity_transform_and_clip_validate_inputs():
     for modifier in (Opacity(0.5), transform, Clip(), RepaintBoundary()):
         with pytest.raises((AttributeError, TypeError, FrozenInstanceError)):
             modifier.extra = 1
+
+
+def test_modifier_paint_state_hook_defaults_to_identity_and_runtime_delegates():
+    state = PaintState(clip=Rect(1.0, 2.0, 3.0, 4.0), opacity=0.5, transform=(2.0, 3.0, 4.0, 5.0))
+    rect = Rect(10.0, 20.0, 30.0, 40.0)
+    assert Modifier()._apply_paint_state(state, rect) is state
+
+    @dataclass(frozen=True, slots=True)
+    class Tint(Modifier):
+        def _apply_paint_state(self, inner, inner_rect):
+            return inner.apply_opacity(0.25)
+
+    assert Tint()._apply_paint_state(state, rect).opacity == pytest.approx(0.125)
+
+    harness = TestHarness(
+        App(
+            Box(
+                style=SurfaceStyle(fill=Color(1.0, 0.0, 0.0, 1.0)),
+                modifiers=(Tint(), Opacity(0.5)),
+            ),
+            width=50,
+            height=50,
+        )
+    )
+    try:
+        harness.turn()
+        assert harness.last_display_list[0].opacity == pytest.approx(0.125)
+    finally:
+        harness.close()
 
 
 def test_paint_modifiers_are_pass_through_for_layout():
