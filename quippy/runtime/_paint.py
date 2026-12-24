@@ -13,23 +13,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..geometry import Offset, Rect
-from ..rendering import (
-    DropShadow,
-    Fill,
-    GlyphRun,
-    PaintState,
-    UniformBorder,
-)
-from ..style import SurfaceStyle, TextStyle
-from ..widgets import (
-    Box,
-    Clip,
-    Opacity,
-    RepaintBoundary,
-    Text,
-    TextOverflow,
-    Transform,
-)
+from ..rendering import PaintState
+from ..widgets import Clip, Opacity, RepaintBoundary, Transform
 from ._layout import typed_modifiers
 from ._reconcile import Node
 from .snapshots import MutableCounters
@@ -82,6 +67,32 @@ def invalidate_paint_caches(node: Node | None) -> None:
         if any(isinstance(modifier, RepaintBoundary) for modifier in current.widget.modifiers):
             return
         current = current.parent
+
+
+class NodePaintContext:
+    """Concrete paint context bound to one node, paint state, and sink."""
+
+    def __init__(
+        self,
+        node: Node,
+        state: PaintState,
+        frame_offset: Offset,
+        emit_command: Callable[[Any], None],
+    ) -> None:
+        self._node = node
+        self._state = state
+        self._frame_offset = frame_offset
+        self._emit_command = emit_command
+
+    def rect(self) -> Rect:
+        return node_rect(self._node, self._frame_offset)
+
+    def shaped_paragraph(self) -> object | None:
+        return self._node.shaped_paragraph
+
+    def emit(self, command: Any, *, opacity: float = 1.0) -> None:
+        flattened = self._state.apply_opacity(opacity).flatten_command(command)
+        self._emit_command(flattened)
 
 
 class PaintPass:
@@ -295,82 +306,10 @@ class PaintPass:
         commands: list[Any],
         parts: list[CommandPart | BoundaryPart] | None = None,
     ) -> None:
-        widget = node.widget
-
-        if isinstance(widget, Box):
-            style = widget.style
-
-            if isinstance(style, SurfaceStyle):
-                rect = node_rect(node, frame_offset)
-                radius = min(style.radius, min(rect.width, rect.height) / 2.0)
-
-                def emit_layer(alpha: float, command: Any) -> None:
-                    flattened = state.apply_opacity(alpha).flatten_command(command)
-                    self._emit_primitive(commands, parts, flattened)
-
-                if style.shadow is not None and style.shadow.color.a > 0.0:
-                    emit_layer(
-                        style.shadow.color.a,
-                        DropShadow(
-                            rect,
-                            radius,
-                            style.shadow.offset,
-                            style.shadow.blur,
-                            style.shadow.color,
-                        ),
-                    )
-
-                if style.fill is not None and style.fill.a > 0.0:
-                    emit_layer(style.fill.a, Fill(rect, radius, style.fill))
-
-                if style.border is not None and style.border.color.a > 0.0:
-                    emit_layer(
-                        style.border.color.a,
-                        UniformBorder(
-                            rect,
-                            radius,
-                            style.border.width,
-                            style.border.color,
-                        ),
-                    )
-
-        elif isinstance(widget, Text):
-            style = widget.style
-
-            if not isinstance(style, TextStyle) or style.color is None or style.font is None:
-                raise TypeError("Text requires a complete TextStyle")
-
-            paragraph = node.shaped_paragraph
-
-            if paragraph is None:
-                raise RuntimeError("Text node has no shaped paragraph; layout must run first")
-
-            clip = None
-
-            if widget.overflow is TextOverflow.CLIP and widget.max_lines is not None:
-                clip = node_rect(node, frame_offset)
-                line_box_height = getattr(paragraph, "line_box_height", None)
-
-                if not isinstance(line_box_height, (int, float)) or isinstance(
-                    line_box_height, bool
-                ):
-                    line_box_height = widget.max_lines * style.font.size * style.font.line_height
-
-                clip = Rect(
-                    clip.x,
-                    clip.y,
-                    clip.width,
-                    min(clip.height, max(float(line_box_height), 0.0)),
-                )
-
-            origin = node_offset(node, frame_offset)
-            command = state.apply_opacity(style.color.a).flatten_command(
-                GlyphRun(
-                    paragraph=paragraph,
-                    origin=origin,
-                    color=style.color,
-                    clip=clip,
-                )
-            )
-
-            self._emit_primitive(commands, parts, command)
+        context = NodePaintContext(
+            node,
+            state,
+            frame_offset,
+            lambda command: self._emit_primitive(commands, parts, command),
+        )
+        node.widget._paint(context)

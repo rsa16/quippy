@@ -6,9 +6,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
 
-from ..geometry import BoxConstraints, Direction, Size
+from ..geometry import BoxConstraints, Direction, Rect, Size
+from ..rendering import GlyphRun
 from ..semantics import Semantics, SemanticsRole
 from ..style import TextStyle
+from ._paint import PaintContext
 from .base import Leaf, Widget
 from .measure import MeasureContext
 
@@ -199,6 +201,44 @@ class Text(Leaf):
 
     def _derived_semantics(self) -> Semantics | None:
         return Semantics(role=SemanticsRole.TEXT, label=self.text)
+
+    def _paint(self, ctx: PaintContext) -> None:
+        style = self.style
+
+        if not isinstance(style, TextStyle) or style.color is None or style.font is None:
+            raise TypeError("Text requires a complete TextStyle")
+
+        paragraph = ctx.shaped_paragraph()
+
+        if paragraph is None:
+            raise RuntimeError("Text node has no shaped paragraph; layout must run first")
+
+        rect = ctx.rect()
+        clip = None
+
+        if self.overflow is TextOverflow.CLIP and self.max_lines is not None:
+            clip = rect
+            line_box_height = getattr(paragraph, "line_box_height", None)
+
+            if not isinstance(line_box_height, (int, float)) or isinstance(line_box_height, bool):
+                line_box_height = self.max_lines * style.font.size * style.font.line_height
+
+            clip = Rect(
+                clip.x,
+                clip.y,
+                clip.width,
+                min(clip.height, max(float(line_box_height), 0.0)),
+            )
+
+        ctx.emit(
+            GlyphRun(
+                paragraph=paragraph,
+                origin=rect.offset,
+                color=style.color,
+                clip=clip,
+            ),
+            opacity=style.color.a,
+        )
 
     def _intrinsic_query(self, ctx: MeasureContext, value: float, method_name: str) -> float:
         measurer = self._measurer(ctx)

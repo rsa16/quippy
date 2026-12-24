@@ -18,9 +18,11 @@ from ..geometry import (
     Offset,
     Size,
 )
+from ..rendering import DropShadow, Fill, UniformBorder
 from ..semantics import Semantics
 from ..style import Style, SurfaceStyle
 from ._compose import emit_composition, pop_composition, push_composition
+from ._paint import PaintContext
 from .base import Layout, Widget
 from .measure import MeasureContext
 from .modifiers import Positioned, Weight
@@ -137,6 +139,41 @@ class Box(Layout):
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         _exit_composition(exc_type, exc, tb)
+
+    def _paint(self, ctx: PaintContext) -> None:
+        style = self.style
+
+        if not isinstance(style, SurfaceStyle):
+            return
+
+        rect = ctx.rect()
+        radius = min(style.radius, min(rect.width, rect.height) / 2.0)
+
+        if style.shadow is not None and style.shadow.color.a > 0.0:
+            ctx.emit(
+                DropShadow(
+                    rect,
+                    radius,
+                    style.shadow.offset,
+                    style.shadow.blur,
+                    style.shadow.color,
+                ),
+                opacity=style.shadow.color.a,
+            )
+
+        if style.fill is not None and style.fill.a > 0.0:
+            ctx.emit(Fill(rect, radius, style.fill), opacity=style.fill.a)
+
+        if style.border is not None and style.border.color.a > 0.0:
+            ctx.emit(
+                UniformBorder(
+                    rect,
+                    radius,
+                    style.border.width,
+                    style.border.color,
+                ),
+                opacity=style.border.color.a,
+            )
 
     def measure_policy(self, ctx: MeasureContext) -> Size:
         constraints = ctx.constraints

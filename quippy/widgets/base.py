@@ -12,6 +12,7 @@ from ..reactive import Signal
 from ..semantics import Semantics
 from ..style import Style, TextStyle
 from ..theme import ThemeData, theme
+from ._paint import PaintContext
 from .measure import MeasureContext
 from .state import State
 
@@ -59,6 +60,9 @@ class Widget(WidgetSpec):
     def _derived_semantics(self) -> Semantics | None:
         """Let simple widgets such as Text derive semantics from their content."""
         return None
+
+    def _paint(self, ctx: PaintContext) -> None:
+        """Emit this widget's own paint commands; custom widgets default to none."""
 
     def min_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
         """Return the minimum natural width at the given height, if known."""
