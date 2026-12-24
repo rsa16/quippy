@@ -194,7 +194,6 @@ class Effect:
         self._deps: set[Signal[Any] | Computed[Any]] = set()
         self._disposed = False
         self._queued = False
-        self._running = False
         try:
             self.run()
         except BaseException:
@@ -208,7 +207,6 @@ class Effect:
 
         _remove_from_queue(self)
         _clear_dependencies(self)
-        self._running = True
         _active_observers.append(self)
         _state.effect_depth += 1
         try:
@@ -216,7 +214,6 @@ class Effect:
         finally:
             _state.effect_depth -= 1
             _active_observers.pop()
-            self._running = False
 
     def _enqueue(self) -> None:
         if self._disposed or self._queued:
@@ -283,7 +280,10 @@ def _discard_queue() -> None:
         effect._queued = False
 
 
-def flush_effects(*, max_runs: int = 1000) -> None:
+_MAX_EFFECT_RUNS = 1000
+
+
+def flush_effects() -> None:
     """Run queued effects until none remain. Discard the queue if one raises."""
     require_ui_thread()
     if _state.flushing or _state.effect_depth > 0:
@@ -294,7 +294,7 @@ def flush_effects(*, max_runs: int = 1000) -> None:
     try:
         while _state.queue:
             runs += 1
-            if runs > max_runs:
+            if runs > _MAX_EFFECT_RUNS:
                 raise RuntimeError("effect cycle detected: exceeded per-flush run cap")
 
             effect = _state.queue.popleft()
@@ -341,11 +341,10 @@ def hook_scope() -> Generator[None]:
 
 
 @contextmanager
-def layout_scope() -> Generator[None]:
-    """Mark the layout phase and block signal writes."""
+def _phase_scope(phase: str) -> Generator[None]:
     require_ui_thread()
     previous = _state.phase
-    _state.phase = "layout"
+    _state.phase = phase
     try:
         yield
     finally:
@@ -353,12 +352,14 @@ def layout_scope() -> Generator[None]:
 
 
 @contextmanager
+def layout_scope() -> Generator[None]:
+    """Mark the layout phase and block signal writes."""
+    with _phase_scope("layout"):
+        yield
+
+
+@contextmanager
 def paint_scope() -> Generator[None]:
     """Mark the paint phase and block signal reads and writes."""
-    require_ui_thread()
-    previous = _state.phase
-    _state.phase = "paint"
-    try:
+    with _phase_scope("paint"):
         yield
-    finally:
-        _state.phase = previous

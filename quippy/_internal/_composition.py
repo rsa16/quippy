@@ -54,28 +54,26 @@ _compose_context: ContextVar[ComposeContext | None] = ContextVar(
 )
 
 
-def push_composition(container: Any) -> None:
-    """Push a container onto the active composition stack."""
+def _require_compose_context() -> ComposeContext:
     ctx = _compose_context.get()
     if ctx is None:
         raise RuntimeError("container used outside composition")
-    ctx.push(container)
+    return ctx
+
+
+def push_composition(container: Any) -> None:
+    """Push a container onto the active composition stack."""
+    _require_compose_context().push(container)
 
 
 def pop_composition() -> Any:
     """Pop the active composition container and rebuild it with its children."""
-    ctx = _compose_context.get()
-    if ctx is None:
-        raise RuntimeError("container used outside composition")
-    return ctx.pop()
+    return _require_compose_context().pop()
 
 
 def emit_composition(widget: WidgetSpec | None) -> None:
     """Emit a widget into the active composition."""
-    ctx = _compose_context.get()
-    if ctx is None:
-        raise RuntimeError("container used outside composition")
-    ctx.emit(widget)
+    _require_compose_context().emit(widget)
 
 
 def in_composition() -> bool:

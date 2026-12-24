@@ -36,6 +36,24 @@ def validate_bool(value: object, name: str) -> bool:
     return value
 
 
+def validate_semantics_fields(
+    *,
+    label: object,
+    value: object,
+    hint: object,
+    enabled: object,
+    selected: object,
+) -> tuple[str | None, str | None, str | None, bool, bool]:
+    """Validate the fields shared by semantics descriptors and tree nodes."""
+    return (
+        validate_optional_text(label, "label"),
+        validate_optional_text(value, "value"),
+        validate_optional_text(hint, "hint"),
+        validate_bool(enabled, "enabled"),
+        validate_bool(selected, "selected"),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Semantics:
     """An immutable description of a widget's semantic meaning."""
@@ -51,8 +69,15 @@ class Semantics:
         if not isinstance(self.role, SemanticsRole):
             raise TypeError("role must be a SemanticsRole")
 
-        object.__setattr__(self, "label", validate_optional_text(self.label, "label"))
-        object.__setattr__(self, "value", validate_optional_text(self.value, "value"))
-        object.__setattr__(self, "hint", validate_optional_text(self.hint, "hint"))
-        object.__setattr__(self, "enabled", validate_bool(self.enabled, "enabled"))
-        object.__setattr__(self, "selected", validate_bool(self.selected, "selected"))
+        label, value, hint, enabled, selected = validate_semantics_fields(
+            label=self.label,
+            value=self.value,
+            hint=self.hint,
+            enabled=self.enabled,
+            selected=self.selected,
+        )
+        object.__setattr__(self, "label", label)
+        object.__setattr__(self, "value", value)
+        object.__setattr__(self, "hint", hint)
+        object.__setattr__(self, "enabled", enabled)
+        object.__setattr__(self, "selected", selected)

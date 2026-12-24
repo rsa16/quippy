@@ -10,8 +10,7 @@ def _append_error(primary: BaseException | None, error: BaseException) -> BaseEx
     if primary is None:
         return error
 
-    if hasattr(primary, "add_note"):
-        primary.add_note(f"additional teardown error: {error!r}")
+    primary.add_note(f"additional teardown error: {error!r}")
 
     return primary
 

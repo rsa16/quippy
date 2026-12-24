@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..geometry import Rect
-from ._values import SemanticsRole, validate_bool, validate_optional_text
+from ._values import SemanticsRole, validate_semantics_fields
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,11 +25,18 @@ class SemanticsNode:
         if not isinstance(self.role, SemanticsRole):
             raise TypeError("role must be a SemanticsRole")
 
-        object.__setattr__(self, "label", validate_optional_text(self.label, "label"))
-        object.__setattr__(self, "value", validate_optional_text(self.value, "value"))
-        object.__setattr__(self, "hint", validate_optional_text(self.hint, "hint"))
-        object.__setattr__(self, "enabled", validate_bool(self.enabled, "enabled"))
-        object.__setattr__(self, "selected", validate_bool(self.selected, "selected"))
+        label, value, hint, enabled, selected = validate_semantics_fields(
+            label=self.label,
+            value=self.value,
+            hint=self.hint,
+            enabled=self.enabled,
+            selected=self.selected,
+        )
+        object.__setattr__(self, "label", label)
+        object.__setattr__(self, "value", value)
+        object.__setattr__(self, "hint", hint)
+        object.__setattr__(self, "enabled", enabled)
+        object.__setattr__(self, "selected", selected)
 
         if not isinstance(self.rect, Rect):
             raise TypeError("rect must be a Rect")
