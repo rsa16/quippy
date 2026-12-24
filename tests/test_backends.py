@@ -80,7 +80,7 @@ def test_recording_renderer_backend_records_ordered_commands_and_counters():
     assert renderer.display_lists[0] == (command_a, command_b)
     assert renderer.last_display_list == ()
     assert renderer.lifecycle == ["create", "render", "present", "render", "present"]
-    assert renderer.renderer_calls == 5
+    assert len(renderer.lifecycle) == 5
 
     renderer.resize(width_px=1024, height_px=768, scale=2.0)
     renderer.close()

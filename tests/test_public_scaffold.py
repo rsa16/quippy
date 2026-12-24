@@ -250,6 +250,15 @@ ALLOWED_PACKAGE_DEPENDENCIES = {
 FEATURE_PACKAGES = ("style", "semantics", "rendering", "theme", "widgets", "platform")
 
 
+def _absolute_import_parts(node: ast.ImportFrom, package_parts: tuple[str, ...]) -> tuple[str, ...]:
+    if node.level:
+        trim = node.level - 1
+        base = package_parts[: len(package_parts) - trim] if trim else package_parts
+        module_parts = tuple(node.module.split(".")) if node.module else ()
+        return base + module_parts
+    return tuple((node.module or "").split("."))
+
+
 def _resolve_import_target(
     node: ast.Import | ast.ImportFrom, package_parts: tuple[str, ...]
 ) -> str | None:
@@ -260,13 +269,7 @@ def _resolve_import_target(
                 return parts[1] if len(parts) > 1 else "app"
         return None
 
-    if node.level:
-        trim = node.level - 1
-        base = package_parts[: len(package_parts) - trim] if trim else package_parts
-        module_parts = tuple(node.module.split(".")) if node.module else ()
-        full = base + module_parts
-    else:
-        full = tuple((node.module or "").split("."))
+    full = _absolute_import_parts(node, package_parts)
 
     if not full or full[0] != "quippy":
         return None
@@ -315,13 +318,7 @@ def _private_import_violations(path: Path) -> list[str]:
             for alias in node.names:
                 check(tuple(alias.name.split(".")), None)
         elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                trim = node.level - 1
-                base = package_parts[: len(package_parts) - trim] if trim else package_parts
-                module_parts = tuple(node.module.split(".")) if node.module else ()
-                full = base + module_parts
-            else:
-                full = tuple((node.module or "").split("."))
+            full = _absolute_import_parts(node, package_parts)
             for alias in node.names:
                 check(full, alias.name)
     return violations

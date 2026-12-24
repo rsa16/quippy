@@ -14,16 +14,15 @@ from ..style import Color, TextStyle
 from ..widgets.text import ParagraphOptions, TextAlign, TextOverflow
 
 
-def _physical_extent(
-    width: float,
-    height: float,
-    scale: float,
-    physical_width: float | None,
-    physical_height: float | None,
-) -> tuple[float, float]:
-    resolved_width = float(physical_width) if physical_width is not None else width * scale
-    resolved_height = float(physical_height) if physical_height is not None else height * scale
-    return resolved_width, resolved_height
+def _non_negative_clock_seconds(value: object, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{label} must be a number")
+
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds < 0.0:
+        raise ValueError(f"{label} must be finite and non-negative")
+
+    return seconds
 
 
 class FakePlatformBackend:
@@ -35,38 +34,29 @@ class FakePlatformBackend:
         self._deadline: float | None = None
         self.deadline_requests: list[float | None] = []
         self.would_block_records: list[dict[str, Any]] = []
-        self.would_block_count = 0
         self.lifecycle: list[str] = []
         self.wake_records: list[float] = []
-        self.wake_count = 0
         self.logical_size: tuple[float, float] = (0.0, 0.0)
         self.physical_size: tuple[float, float] = (0.0, 0.0)
         self.scale = 1.0
-        self.window_options: dict[str, Any] = {}
+
+    @property
+    def would_block_count(self) -> int:
+        return len(self.would_block_records)
+
+    @property
+    def wake_count(self) -> int:
+        return len(self.wake_records)
 
     @property
     def nearest_deadline(self) -> float | None:
         return self._deadline
 
     def set(self, seconds: float) -> None:
-        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
-            raise TypeError("clock time must be a number")
-
-        value = float(seconds)
-        if not math.isfinite(value) or value < 0.0:
-            raise ValueError("clock time must be finite and non-negative")
-
-        self._now = value
+        self._now = _non_negative_clock_seconds(seconds, "clock time")
 
     def advance(self, seconds: float) -> None:
-        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
-            raise TypeError("clock delta must be a number")
-
-        delta = float(seconds)
-        if not math.isfinite(delta) or delta < 0.0:
-            raise ValueError("clock delta must be finite and non-negative")
-
-        self._now += delta
+        self._now += _non_negative_clock_seconds(seconds, "clock delta")
 
     def monotonic(self) -> float:
         return self._now
@@ -89,13 +79,17 @@ class FakePlatformBackend:
             self.logical_size = (float(logical_size[0]), float(logical_size[1]))
         if scale is not None:
             self.scale = float(scale)
-        self.physical_size = _physical_extent(
-            self.logical_size[0],
-            self.logical_size[1],
-            self.scale,
-            physical_width,
-            physical_height,
+        resolved_width = (
+            float(physical_width)
+            if physical_width is not None
+            else self.logical_size[0] * self.scale
         )
+        resolved_height = (
+            float(physical_height)
+            if physical_height is not None
+            else self.logical_size[1] * self.scale
+        )
+        self.physical_size = (resolved_width, resolved_height)
         return self.logical_size, self.physical_size
 
     def resize(
@@ -130,8 +124,8 @@ class FakePlatformBackend:
         physical_width: float | None = None,
         physical_height: float | None = None,
     ) -> ScaleEvent:
-        self.scale = float(scale)
         _, physical_size = self._set_surface(
+            scale=scale,
             physical_width=physical_width,
             physical_height=physical_height,
         )
@@ -176,11 +170,9 @@ class FakePlatformBackend:
             "deadline": deadline,
         }
         self.would_block_records.append(record)
-        self.would_block_count += 1
         return False
 
     def wake(self) -> None:
-        self.wake_count += 1
         self.wake_records.append(self._now)
 
     def create_window(
@@ -191,15 +183,7 @@ class FakePlatformBackend:
         resizable: bool = True,
         min_size: tuple[int, int] | None = None,
     ) -> None:
-        self.window_options = {
-            "title": title,
-            "width": width,
-            "height": height,
-            "resizable": resizable,
-            "min_size": min_size,
-        }
-        self.logical_size = (float(width), float(height))
-        self.physical_size = (float(width) * self.scale, float(height) * self.scale)
+        self._set_surface(logical_size=(float(width), float(height)))
         self.lifecycle.append("create")
 
     def show_window(self) -> None:
@@ -244,10 +228,6 @@ class FixedShapedParagraph:
     clipped: bool = False
 
     @property
-    def line_count(self) -> int:
-        return len(self.lines)
-
-    @property
     def line_box_height(self) -> float:
         return sum(line.rect.height for line in self.lines)
 
@@ -281,11 +261,11 @@ class FixedTextMeasurer:
         self.measure_calls: list[FixedTextCall] = []
         self.shape_calls: list[FixedTextCall] = []
 
-    def _wrap(self, text: str, wrap: bool, wrap_width: float | None) -> list[str]:
+    def _wrap(self, text: str, max_chars: int | None) -> list[str]:
         lines: list[str] = []
 
         for hard_line in text.split("\n"):
-            if not wrap or wrap_width is None:
+            if max_chars is None:
                 lines.append(hard_line)
                 continue
 
@@ -293,25 +273,18 @@ class FixedTextMeasurer:
                 lines.append("")
                 continue
 
-            max_chars = math.floor(wrap_width / self.char_width + 1e-9)
             current = ""
             for match in _WHITESPACE_OR_WORD.finditer(hard_line):
                 token = match.group(0)
-                if token.isspace():
-                    if current and len(current) + len(token) > max_chars:
-                        stripped = current.rstrip()
-                        lines.append(stripped if stripped else current)
-                        current = ""
-                    else:
-                        current += token
-                elif not current:
+                if not token.isspace() and not current:
                     current = token
-                elif len(current) + len(token) <= max_chars:
-                    current += token
-                else:
+                    continue
+                if current and len(current) + len(token) > max_chars:
                     stripped = current.rstrip()
                     lines.append(stripped if stripped else current)
-                    current = token
+                    current = "" if token.isspace() else token
+                    continue
+                current += token
             lines.append(current)
 
         return lines
@@ -345,15 +318,16 @@ class FixedTextMeasurer:
         wrap_width: float | None,
     ) -> tuple[list[str], bool, bool]:
         max_chars = (
-            math.floor(wrap_width / self.char_width + 1e-9) if wrap_width is not None else None
+            math.floor(wrap_width / self.char_width + 1e-9)
+            if paragraph.wrap and wrap_width is not None
+            else None
         )
-        lines = self._wrap(text, paragraph.wrap, wrap_width)
+        lines = self._wrap(text, max_chars)
         return self._apply_cap(lines, paragraph, max_chars)
 
     def _layout(
         self,
         text: str,
-        style: TextStyle,
         paragraph: ParagraphOptions,
         constraints: BoxConstraints,
         direction: Direction,
@@ -490,7 +464,7 @@ class FixedTextMeasurer:
         direction: Direction,
     ) -> Size:
         self._record(self.measure_calls, text, style, paragraph, constraints, direction)
-        return self._layout(text, style, paragraph, constraints, direction).size
+        return self._layout(text, paragraph, constraints, direction).size
 
     def shape(
         self,
@@ -501,7 +475,7 @@ class FixedTextMeasurer:
         direction: Direction,
     ) -> FixedShapedParagraph:
         self._record(self.shape_calls, text, style, paragraph, constraints, direction)
-        return self._layout(text, style, paragraph, constraints, direction)
+        return self._layout(text, paragraph, constraints, direction)
 
 
 class RecordingRendererBackend:
@@ -513,12 +487,7 @@ class RecordingRendererBackend:
         self.frame_count = 0
         self.present_count = 0
         self.close_count = 0
-        self.create_args: dict[str, Any] | None = None
         self.resize_args: list[dict[str, Any]] = []
-
-    @property
-    def renderer_calls(self) -> int:
-        return len(self.lifecycle)
 
     @property
     def display_lists(self) -> tuple[tuple[Any, ...], ...]:
@@ -538,14 +507,6 @@ class RecordingRendererBackend:
         vsync: bool,
         background: Color,
     ) -> None:
-        self.create_args = {
-            "descriptor": descriptor,
-            "width_px": width_px,
-            "height_px": height_px,
-            "scale": scale,
-            "vsync": vsync,
-            "background": background,
-        }
         self.lifecycle.append("create")
 
     def resize(self, *, width_px: int, height_px: int, scale: float) -> None:

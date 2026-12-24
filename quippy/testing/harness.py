@@ -120,10 +120,6 @@ class TestHarness:
         return self._runtime.node_snapshot()
 
     @property
-    def committed_tree(self) -> NodeSnapshot | None:
-        return self.node_tree
-
-    @property
     def semantics_tree(self) -> SemanticsTree | None:
         return self._runtime.semantics_snapshot()
 
@@ -137,10 +133,12 @@ class TestHarness:
 
     @property
     def nearest_deadline(self) -> float | None:
+        """Return the deadline reported to the platform wake-up backend."""
         return self.platform.nearest_deadline
 
     @property
     def frame_deadline(self) -> float | None:
+        """Return the runtime scheduler's next frame deadline."""
         return self._runtime.nearest_deadline
 
     @property
@@ -193,49 +191,6 @@ class TestHarness:
     ) -> ScaleEvent:
         return self.platform.set_scale(
             scale,
-            physical_width=physical_width,
-            physical_height=physical_height,
-        )
-
-    def queue_resize(
-        self,
-        width: float,
-        height: float,
-        *,
-        scale: float | None = None,
-        physical_width: float | None = None,
-        physical_height: float | None = None,
-    ) -> ResizeEvent:
-        return self.resize(
-            width,
-            height,
-            scale=scale,
-            physical_width=physical_width,
-            physical_height=physical_height,
-        )
-
-    def queue_scale(
-        self,
-        value: float,
-        *,
-        physical_width: float | None = None,
-        physical_height: float | None = None,
-    ) -> ScaleEvent:
-        return self.set_scale(
-            value,
-            physical_width=physical_width,
-            physical_height=physical_height,
-        )
-
-    def scale(
-        self,
-        value: float,
-        *,
-        physical_width: float | None = None,
-        physical_height: float | None = None,
-    ) -> ScaleEvent:
-        return self.set_scale(
-            value,
             physical_width=physical_width,
             physical_height=physical_height,
         )
