@@ -102,6 +102,17 @@ class Shadow:
         object.__setattr__(self, "blur", non_negative(self.blur, "blur"))
 
 
+def _check_copy_fields(kwargs: dict[str, object], allowed: set[str]) -> None:
+    unknown = set(kwargs) - allowed
+    if unknown:
+        raise TypeError(f"unknown style fields: {', '.join(sorted(unknown))}")
+
+
+def _validate_patch_field(value: object, expected_type: type[object], message: str) -> None:
+    if value is not UNSET and value is not None and not isinstance(value, expected_type):
+        raise TypeError(message)
+
+
 @dataclass(frozen=True, slots=True)
 class SurfaceStyle(Style):
     """Paint settings for a container's background."""
@@ -123,9 +134,7 @@ class SurfaceStyle(Style):
 
     def copy(self, **kwargs: object) -> SurfaceStyle:
         """Make a copy with the given fields changed."""
-        unknown = set(kwargs) - {"fill", "border", "radius", "shadow"}
-        if unknown:
-            raise TypeError(f"unknown style fields: {', '.join(sorted(unknown))}")
+        _check_copy_fields(kwargs, {"fill", "border", "radius", "shadow"})
 
         fill = cast(Color | None, kwargs.get("fill", self.fill))
         border = cast(Border | None, kwargs.get("border", self.border))
@@ -156,9 +165,7 @@ class TextStyle(Style):
             ValueError: If ``font`` or ``color`` is ``None``. Use ``TextStylePatch``
                 to clear a field.
         """
-        unknown = set(kwargs) - {"font", "color"}
-        if unknown:
-            raise TypeError(f"unknown style fields: {', '.join(sorted(unknown))}")
+        _check_copy_fields(kwargs, {"font", "color"})
 
         font = cast(Typography | None, kwargs.get("font", self.font))
         color = cast(Color | None, kwargs.get("color", self.color))
@@ -184,20 +191,9 @@ class SurfaceStylePatch:
     shadow: Shadow | _UnsetType | None = UNSET
 
     def __post_init__(self) -> None:
-        if self.fill is not UNSET and self.fill is not None and not isinstance(self.fill, Color):
-            raise TypeError("fill must be a Color, None, or UNSET")
-        if (
-            self.border is not UNSET
-            and self.border is not None
-            and not isinstance(self.border, Border)
-        ):
-            raise TypeError("border must be a Border, None, or UNSET")
-        if (
-            self.shadow is not UNSET
-            and self.shadow is not None
-            and not isinstance(self.shadow, Shadow)
-        ):
-            raise TypeError("shadow must be a Shadow, None, or UNSET")
+        _validate_patch_field(self.fill, Color, "fill must be a Color, None, or UNSET")
+        _validate_patch_field(self.border, Border, "border must be a Border, None, or UNSET")
+        _validate_patch_field(self.shadow, Shadow, "shadow must be a Shadow, None, or UNSET")
         if self.radius is not UNSET:
             object.__setattr__(
                 self,
@@ -217,14 +213,8 @@ class TextStylePatch:
     color: Color | _UnsetType | None = UNSET
 
     def __post_init__(self) -> None:
-        if (
-            self.font is not UNSET
-            and self.font is not None
-            and not isinstance(self.font, Typography)
-        ):
-            raise TypeError("font must be a Typography, None, or UNSET")
-        if self.color is not UNSET and self.color is not None and not isinstance(self.color, Color):
-            raise TypeError("color must be a Color, None, or UNSET")
+        _validate_patch_field(self.font, Typography, "font must be a Typography, None, or UNSET")
+        _validate_patch_field(self.color, Color, "color must be a Color, None, or UNSET")
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,70 +313,78 @@ def resolve_style(
         raise TypeError("state must be an InteractionState")
 
     if isinstance(normal, SurfaceStyle):
-        patches = (hover, pressed, disabled)
-        for patch in patches:
-            if patch is not None and not isinstance(patch, SurfaceStylePatch):
-                raise TypeError("SurfaceStyle requires SurfaceStylePatch variants")
-
-        fill = normal.fill
-        border = normal.border
-        radius = normal.radius
-        shadow = normal.shadow
-        for active, patch in (
-            (state.hovered, cast(SurfaceStylePatch | None, hover)),
-            (state.pressed, cast(SurfaceStylePatch | None, pressed)),
-            (state.disabled, cast(SurfaceStylePatch | None, disabled)),
-        ):
-            if not active or patch is None:
-                continue
-            if patch.fill is not UNSET:
-                fill = cast(Color | None, patch.fill)
-            if patch.border is not UNSET:
-                border = cast(Border | None, patch.border)
-            if patch.radius is not UNSET:
-                radius = cast(float, patch.radius)
-            if patch.shadow is not UNSET:
-                shadow = cast(Shadow | None, patch.shadow)
-
-        return SurfaceStyle(fill=fill, border=border, radius=radius, shadow=shadow)
+        return _resolve_surface_style(normal, state, hover, pressed, disabled)
 
     if isinstance(normal, TextStyle):
-        patches = (hover, pressed, disabled)
-        for patch in patches:
-            if patch is not None and not isinstance(patch, TextStylePatch):
-                raise TypeError("TextStyle requires TextStylePatch variants")
-
-        font = normal.font
-        color = normal.color
-        reset_font = False
-        reset_color = False
-        for active, patch in (
-            (state.hovered, cast(TextStylePatch | None, hover)),
-            (state.pressed, cast(TextStylePatch | None, pressed)),
-            (state.disabled, cast(TextStylePatch | None, disabled)),
-        ):
-            if not active or patch is None:
-                continue
-            if patch.font is not UNSET:
-                if patch.font is None:
-                    reset_font = True
-                else:
-                    font = cast(Typography, patch.font)
-                    reset_font = False
-            if patch.color is not UNSET:
-                if patch.color is None:
-                    reset_color = True
-                else:
-                    color = cast(Color, patch.color)
-                    reset_color = False
-
-        if font is None or color is None or reset_font or reset_color:
-            default_font, default_color = _theme_text_defaults()
-            if font is None or reset_font:
-                font = default_font
-            if color is None or reset_color:
-                color = default_color
-
-        return TextStyle(font=font, color=color)
+        return _resolve_text_style(normal, state, hover, pressed, disabled)
 
     raise TypeError("normal must be a SurfaceStyle or TextStyle")
+
+
+def _resolve_surface_style(
+    normal: SurfaceStyle,
+    state: InteractionState,
+    hover: SurfaceStylePatch | TextStylePatch | None,
+    pressed: SurfaceStylePatch | TextStylePatch | None,
+    disabled: SurfaceStylePatch | TextStylePatch | None,
+) -> SurfaceStyle:
+    patches = (hover, pressed, disabled)
+    for patch in patches:
+        if patch is not None and not isinstance(patch, SurfaceStylePatch):
+            raise TypeError("SurfaceStyle requires SurfaceStylePatch variants")
+
+    fill = normal.fill
+    border = normal.border
+    radius = normal.radius
+    shadow = normal.shadow
+    for active, patch in (
+        (state.hovered, cast(SurfaceStylePatch | None, hover)),
+        (state.pressed, cast(SurfaceStylePatch | None, pressed)),
+        (state.disabled, cast(SurfaceStylePatch | None, disabled)),
+    ):
+        if not active or patch is None:
+            continue
+        if patch.fill is not UNSET:
+            fill = cast(Color | None, patch.fill)
+        if patch.border is not UNSET:
+            border = cast(Border | None, patch.border)
+        if patch.radius is not UNSET:
+            radius = cast(float, patch.radius)
+        if patch.shadow is not UNSET:
+            shadow = cast(Shadow | None, patch.shadow)
+
+    return SurfaceStyle(fill=fill, border=border, radius=radius, shadow=shadow)
+
+
+def _resolve_text_style(
+    normal: TextStyle,
+    state: InteractionState,
+    hover: SurfaceStylePatch | TextStylePatch | None,
+    pressed: SurfaceStylePatch | TextStylePatch | None,
+    disabled: SurfaceStylePatch | TextStylePatch | None,
+) -> TextStyle:
+    patches = (hover, pressed, disabled)
+    for patch in patches:
+        if patch is not None and not isinstance(patch, TextStylePatch):
+            raise TypeError("TextStyle requires TextStylePatch variants")
+
+    font = normal.font
+    color = normal.color
+    for active, patch in (
+        (state.hovered, cast(TextStylePatch | None, hover)),
+        (state.pressed, cast(TextStylePatch | None, pressed)),
+        (state.disabled, cast(TextStylePatch | None, disabled)),
+    ):
+        if not active or patch is None:
+            continue
+        if patch.font is not UNSET:
+            font = cast(Typography | None, patch.font)
+        if patch.color is not UNSET:
+            color = cast(Color | None, patch.color)
+
+    if font is None or color is None:
+        default_font, default_color = _theme_text_defaults()
+        font = default_font if font is None else font
+        color = default_color if color is None else color
+
+    return TextStyle(font=font, color=color)

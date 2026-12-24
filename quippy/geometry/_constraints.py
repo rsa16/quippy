@@ -9,16 +9,23 @@ from .._internal import non_negative
 from ._values import Size
 
 
-def _non_negative_unbounded(value: float, name: str) -> float:
+def _coerce_number(value: float, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be a number")
+    return float(value)
 
-    result = float(value)
+
+def _non_negative_unbounded(value: float, name: str) -> float:
+    result = _coerce_number(value, name)
 
     if math.isnan(result) or result < 0.0:
         raise ValueError(f"{name} must be non-negative")
 
     return result
+
+
+def _clamp(value: float, lower: float, upper: float) -> float:
+    return min(max(value, lower), upper)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,13 +44,8 @@ class BoxConstraints:
     def __post_init__(self) -> None:
         min_width = non_negative(self.min_width, "min_width")
         min_height = non_negative(self.min_height, "min_height")
-        if isinstance(self.max_width, bool) or not isinstance(self.max_width, (int, float)):
-            raise TypeError("max_width must be a number")
-        if isinstance(self.max_height, bool) or not isinstance(self.max_height, (int, float)):
-            raise TypeError("max_height must be a number")
-
-        max_width = float(self.max_width)
-        max_height = float(self.max_height)
+        max_width = _coerce_number(self.max_width, "max_width")
+        max_height = _coerce_number(self.max_height, "max_height")
         if math.isnan(max_width) or math.isnan(max_height):
             raise ValueError("constraints must not be NaN")
         if max_width < 0.0 or max_height < 0.0:
@@ -90,8 +92,8 @@ class BoxConstraints:
         if not isinstance(size, Size):
             raise TypeError("size must be a Size")
 
-        width = min(max(size.width, self.min_width), self.max_width)
-        height = min(max(size.height, self.min_height), self.max_height)
+        width = _clamp(size.width, self.min_width, self.max_width)
+        height = _clamp(size.height, self.min_height, self.max_height)
         return Size(width, height)
 
     def loosen(self) -> BoxConstraints:
@@ -101,14 +103,14 @@ class BoxConstraints:
     def tighten(self, width: float | None = None, height: float | None = None) -> BoxConstraints:
         if width is not None:
             width = non_negative(width, "width")
-            clamped = min(max(width, self.min_width), self.max_width)
+            clamped = _clamp(width, self.min_width, self.max_width)
             min_width = max_width = clamped
         else:
             min_width, max_width = self.min_width, self.max_width
 
         if height is not None:
             height = non_negative(height, "height")
-            clamped = min(max(height, self.min_height), self.max_height)
+            clamped = _clamp(height, self.min_height, self.max_height)
             min_height = max_height = clamped
         else:
             min_height, max_height = self.min_height, self.max_height
@@ -120,10 +122,10 @@ class BoxConstraints:
         if not isinstance(other, BoxConstraints):
             raise TypeError("other must be BoxConstraints")
 
-        min_width = min(max(self.min_width, other.min_width), other.max_width)
-        max_width = min(max(self.max_width, other.min_width), other.max_width)
-        min_height = min(max(self.min_height, other.min_height), other.max_height)
-        max_height = min(max(self.max_height, other.min_height), other.max_height)
+        min_width = _clamp(self.min_width, other.min_width, other.max_width)
+        max_width = _clamp(self.max_width, other.min_width, other.max_width)
+        min_height = _clamp(self.min_height, other.min_height, other.max_height)
+        max_height = _clamp(self.max_height, other.min_height, other.max_height)
         if min_width > max_width:
             min_width = max_width
         if min_height > max_height:

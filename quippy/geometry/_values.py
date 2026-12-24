@@ -106,6 +106,13 @@ Alignment.bottom_center = Alignment(0.0, 1.0)
 Alignment.bottom_right = Alignment(1.0, 1.0)
 
 
+def _validate_inset_fields(
+    insets: EdgeInsets | EdgeInsetsDirectional, names: tuple[str, ...]
+) -> None:
+    for name in names:
+        object.__setattr__(insets, name, non_negative(getattr(insets, name), name))
+
+
 @dataclass(frozen=True, slots=True)
 class EdgeInsets:
     """Non-negative physical insets on each edge."""
@@ -116,8 +123,7 @@ class EdgeInsets:
     bottom: float = 0.0
 
     def __post_init__(self) -> None:
-        for name in ("left", "top", "right", "bottom"):
-            object.__setattr__(self, name, non_negative(getattr(self, name), name))
+        _validate_inset_fields(self, ("left", "top", "right", "bottom"))
 
     @property
     def horizontal(self) -> float:
@@ -138,8 +144,7 @@ class EdgeInsetsDirectional:
     bottom: float = 0.0
 
     def __post_init__(self) -> None:
-        for name in ("start", "end", "top", "bottom"):
-            object.__setattr__(self, name, non_negative(getattr(self, name), name))
+        _validate_inset_fields(self, ("start", "end", "top", "bottom"))
 
     @property
     def horizontal(self) -> float:

@@ -2,21 +2,45 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import cast
+from collections.abc import Collection
+from dataclasses import dataclass, field, replace
+from typing import Any, cast
 
 from .._internal import current_theme_provider, in_composition, non_negative
 from ..style import Color, Typography
 
 _DEFAULT_FAMILY = "Inter"
-_UNSET: object = object()
+
+
+class _UnsetType:
+    """Sentinel type for token groups left unchanged by a copy."""
+
+    __slots__ = ()
+
+
+_UNSET: _UnsetType = _UnsetType()
+
+_COLOR_NAMES = (
+    "background",
+    "surface",
+    "surface_hover",
+    "surface_pressed",
+    "surface_disabled",
+    "text",
+    "text_muted",
+    "border",
+    "primary",
+    "on_primary",
+)
+_TYPOGRAPHY_NAMES = ("body", "title", "label", "caption")
+_SPACING_NAMES = ("xs", "sm", "md", "lg", "xl")
 
 
 def _check_fields(
     kwargs: dict[str, object],
-    allowed: set[str],
+    allowed: Collection[str],
 ) -> None:
-    unknown = set(kwargs) - allowed
+    unknown = set(kwargs) - set(allowed)
 
     if unknown:
         raise TypeError(f"unknown fields: {', '.join(sorted(unknown))}")
@@ -57,20 +81,7 @@ class ColorTokens:
     on_primary: Color = _LIGHT_COLORS["on_primary"]
 
     def __post_init__(self) -> None:
-        names = (
-            "background",
-            "surface",
-            "surface_hover",
-            "surface_pressed",
-            "surface_disabled",
-            "text",
-            "text_muted",
-            "border",
-            "primary",
-            "on_primary",
-        )
-
-        for name in names:
+        for name in _COLOR_NAMES:
             if not isinstance(getattr(self, name), Color):
                 raise TypeError(f"color token {name} must be a Color")
 
@@ -80,38 +91,8 @@ class ColorTokens:
         Raises:
             TypeError: If an unknown token name is given or a value is not a ``Color``.
         """
-        names = {
-            "background",
-            "surface",
-            "surface_hover",
-            "surface_pressed",
-            "surface_disabled",
-            "text",
-            "text_muted",
-            "border",
-            "primary",
-            "on_primary",
-        }
-
-        unknown = set(kwargs) - names
-
-        if unknown:
-            raise TypeError(f"unknown fields: {', '.join(sorted(unknown))}")
-
-        values = {name: kwargs.get(name, getattr(self, name)) for name in names}
-
-        return ColorTokens(
-            background=cast(Color, values["background"]),
-            surface=cast(Color, values["surface"]),
-            surface_hover=cast(Color, values["surface_hover"]),
-            surface_pressed=cast(Color, values["surface_pressed"]),
-            surface_disabled=cast(Color, values["surface_disabled"]),
-            text=cast(Color, values["text"]),
-            text_muted=cast(Color, values["text_muted"]),
-            border=cast(Color, values["border"]),
-            primary=cast(Color, values["primary"]),
-            on_primary=cast(Color, values["on_primary"]),
-        )
+        _check_fields(kwargs, _COLOR_NAMES)
+        return replace(self, **cast("dict[str, Any]", kwargs))
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +105,7 @@ class TypographyTokens:
     caption: Typography = _CAPTION
 
     def __post_init__(self) -> None:
-        for name in ("body", "title", "label", "caption"):
+        for name in _TYPOGRAPHY_NAMES:
             if not isinstance(getattr(self, name), Typography):
                 raise TypeError(f"typography token {name} must be a Typography")
 
@@ -135,15 +116,8 @@ class TypographyTokens:
             TypeError: If an unknown token name is given or a value is not a
                 ``Typography``.
         """
-        names = {"body", "title", "label", "caption"}
-        _check_fields(kwargs, names)
-
-        return TypographyTokens(
-            body=cast(Typography, kwargs.get("body", self.body)),
-            title=cast(Typography, kwargs.get("title", self.title)),
-            label=cast(Typography, kwargs.get("label", self.label)),
-            caption=cast(Typography, kwargs.get("caption", self.caption)),
-        )
+        _check_fields(kwargs, _TYPOGRAPHY_NAMES)
+        return replace(self, **cast("dict[str, Any]", kwargs))
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +131,7 @@ class SpacingTokens:
     xl: float = 24.0
 
     def __post_init__(self) -> None:
-        for name in ("xs", "sm", "md", "lg", "xl"):
+        for name in _SPACING_NAMES:
             object.__setattr__(
                 self,
                 name,
@@ -171,16 +145,8 @@ class SpacingTokens:
             TypeError: If an unknown token name is given or a value is not numeric.
             ValueError: If a spacing value is negative, NaN, or infinite.
         """
-        names = {"xs", "sm", "md", "lg", "xl"}
-        _check_fields(kwargs, names)
-
-        return SpacingTokens(
-            xs=cast(float, kwargs.get("xs", self.xs)),
-            sm=cast(float, kwargs.get("sm", self.sm)),
-            md=cast(float, kwargs.get("md", self.md)),
-            lg=cast(float, kwargs.get("lg", self.lg)),
-            xl=cast(float, kwargs.get("xl", self.xl)),
-        )
+        _check_fields(kwargs, _SPACING_NAMES)
+        return replace(self, **cast("dict[str, Any]", kwargs))
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,9 +199,9 @@ class ThemeData:
     def copy(
         self,
         *,
-        colors: ColorTokens | object = _UNSET,
-        typography: TypographyTokens | object = _UNSET,
-        spacing: SpacingTokens | object = _UNSET,
+        colors: ColorTokens | _UnsetType = _UNSET,
+        typography: TypographyTokens | _UnsetType = _UNSET,
+        spacing: SpacingTokens | _UnsetType = _UNSET,
     ) -> ThemeData:
         """Return a copy with whole token groups replaced.
 
