@@ -31,7 +31,6 @@ from ..geometry import (
     Size,
 )
 from ..reactive import Effect, Signal
-from ..rendering import PaintState
 from ..style import Style
 from ..widgets import (
     Clip,
@@ -108,26 +107,6 @@ class SpecChange:
     props_changed: bool = False
 
 
-@dataclass(frozen=True, slots=True)
-class _CommandPart:
-    command: Any
-
-
-@dataclass(frozen=True, slots=True)
-class _BoundaryPart:
-    node: Node
-    index: int
-    state: PaintState
-    frame_offset: Offset
-
-
-@dataclass(frozen=True, slots=True)
-class _BoundaryFragment:
-    parts: tuple[_CommandPart | _BoundaryPart, ...]
-    signature: tuple[Any, ...]
-    states: tuple[tuple[Node, PaintState], ...]
-
-
 class Node:
     """The retained runtime identity for one widget spec in the tree."""
 
@@ -169,7 +148,7 @@ class Node:
         self.intrinsics = (0.0, 0.0, 0.0, 0.0)
         self.measure_result: MeasureResult | None = None
         self.shaped_paragraph: object | None = None
-        self.paint_caches: dict[int, _BoundaryFragment] = {}
+        self.paint_caches: dict[int, Any] = {}
         self._composed_once = False
         self.mounted = False
         self.disposed = False

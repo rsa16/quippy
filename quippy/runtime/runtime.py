@@ -22,42 +22,15 @@ from .._internal import (
     paint_scope,
     require_ui_thread,
 )
-from ..geometry import BoxConstraints, Direction, Offset, Rect, Size
+from ..geometry import BoxConstraints, Direction, Rect, Size
 from ..reactive import Signal, untrack
-from ..rendering import (
-    DropShadow,
-    Fill,
-    GlyphRun,
-    PaintState,
-    PresentOutcome,
-    RenderOutcome,
-    UniformBorder,
-)
+from ..rendering import PresentOutcome, RenderOutcome
 from ..semantics import SemanticsNode, SemanticsTree
-from ..style import SurfaceStyle, TextStyle
 from ..theme import ThemeData
-from ..widgets import (
-    Box,
-    Clip,
-    Composite,
-    Layout,
-    Opacity,
-    RepaintBoundary,
-    Text,
-    TextOverflow,
-    Transform,
-    Widget,
-)
-from ._layout import LayoutPass, mark_layout_dirty, typed_modifiers
-from ._reconcile import (
-    DirtyEffects,
-    Node,
-    Reconciler,
-    _BoundaryFragment,
-    _BoundaryPart,
-    _CommandPart,
-    theme_provider,
-)
+from ..widgets import Composite, Layout, Widget
+from ._layout import LayoutPass, mark_layout_dirty
+from ._paint import PaintPass, invalidate_paint_caches
+from ._reconcile import DirtyEffects, Node, Reconciler, theme_provider
 from ._scheduling import FrameCallback, FrameScheduling
 from .snapshots import MutableCounters, NodeSnapshot
 
@@ -174,19 +147,15 @@ class Runtime:
         else:
             self.counters.builds += 1
 
+    def _record_paint_node(self) -> None:
+        self.counters.paint_nodes += 1
+
     def _mark_paint(self, node: Node | None) -> None:
         self._paint_dirty = True
         self._invalidate_paint_caches(node)
 
     def _invalidate_paint_caches(self, node: Node | None) -> None:
-        current = node
-
-        while current is not None:
-            if current.paint_caches:
-                current.paint_caches.clear()
-            if any(isinstance(modifier, RepaintBoundary) for modifier in current.widget.modifiers):
-                return
-            current = current.parent
+        invalidate_paint_caches(node)
 
     def _mark_semantics(self, _node: Node | None) -> None:
         self._semantics_dirty = True
@@ -231,294 +200,17 @@ class Runtime:
         """Create and save a display list for the current layout."""
         require_ui_thread()
         self.counters.paint_passes += 1
-        commands: list[Any] = []
+        result: tuple[Any, ...] = ()
         if self.root is not None:
+            paint_pass = PaintPass(
+                counters=self.counters,
+                record_paint_node=self._record_paint_node,
+            )
             with paint_scope():
-                self._paint_node(self.root, PaintState(), Offset(), commands)
+                result = paint_pass.paint(self.root)
 
-        result = tuple(commands)
         self.current_display_list = result
         return result
-
-    def _node_rect(self, node: Node, frame_offset: Offset) -> Rect:
-        return Rect(
-            node.offset.x - frame_offset.x,
-            node.offset.y - frame_offset.y,
-            node.size.width,
-            node.size.height,
-        )
-
-    def _paint_node(
-        self,
-        node: Node,
-        state: PaintState,
-        frame_offset: Offset,
-        commands: list[Any],
-        collected: dict[Node, PaintState] | None = None,
-        parts: list[_CommandPart | _BoundaryPart] | None = None,
-    ) -> None:
-        self.counters.paint_nodes += 1
-        self._paint_node_body(node, 0, state, frame_offset, commands, collected, parts)
-
-    def _record_paint_state(
-        self,
-        node: Node,
-        state: PaintState,
-        collected: dict[Node, PaintState] | None,
-    ) -> None:
-        if collected is not None:
-            collected[node] = state
-
-    def _paint_node_body(
-        self,
-        node: Node,
-        start_index: int,
-        state: PaintState,
-        frame_offset: Offset,
-        commands: list[Any],
-        collected: dict[Node, PaintState] | None = None,
-        parts: list[_CommandPart | _BoundaryPart] | None = None,
-    ) -> None:
-        modifiers = typed_modifiers(node.widget)
-
-        for index in range(start_index, len(modifiers)):
-            modifier = modifiers[index]
-
-            if isinstance(modifier, RepaintBoundary):
-                if parts is not None:
-                    parts.append(_BoundaryPart(node, index, state, frame_offset))
-                else:
-                    self._emit_boundary(
-                        node,
-                        index,
-                        state,
-                        frame_offset,
-                        commands,
-                        collected,
-                    )
-                return
-
-            if isinstance(modifier, Opacity):
-                state = state.apply_opacity(modifier.opacity)
-
-            elif isinstance(modifier, Transform):
-                matrix = self._transform_matrix(modifier, self._node_rect(node, frame_offset))
-                state = state.apply_transform(*matrix)
-
-            elif isinstance(modifier, Clip):
-                state = state.apply_clip(self._node_rect(node, frame_offset))
-
-        self._record_paint_state(node, state, collected)
-
-        self._paint_own_widget(node, state, frame_offset, commands, parts)
-
-        for child in node.children:
-            self._paint_node(child, state, frame_offset, commands, collected, parts)
-
-    def _transform_matrix(
-        self,
-        modifier: Transform,
-        rect: Rect,
-    ) -> tuple[float, float, float, float]:
-        scale_x, scale_y = modifier.scale
-        effective_x = modifier.translation.x + modifier.translation_fraction.x * rect.width
-        effective_y = modifier.translation.y + modifier.translation_fraction.y * rect.height
-        origin_x = rect.x + (modifier.origin.x + 1.0) / 2.0 * rect.width
-        origin_y = rect.y + (modifier.origin.y + 1.0) / 2.0 * rect.height
-        return (
-            scale_x,
-            scale_y,
-            origin_x * (1.0 - scale_x) + effective_x,
-            origin_y * (1.0 - scale_y) + effective_y,
-        )
-
-    def _emit_boundary(
-        self,
-        node: Node,
-        index: int,
-        state: PaintState,
-        frame_offset: Offset,
-        commands: list[Any],
-        collected: dict[Node, PaintState] | None,
-    ) -> None:
-        fragment = self._boundary_fragment(node, index)
-        delta = Offset(node.offset.x - frame_offset.x, node.offset.y - frame_offset.y)
-        self._emit_fragment(fragment, state, delta, commands, collected)
-
-    def _boundary_fragment(self, node: Node, index: int) -> _BoundaryFragment:
-        signature = self._boundary_signature(node)
-        cache = node.paint_caches.get(index)
-
-        if cache is not None and cache.signature == signature:
-            self.counters.repaint_boundary_reuses += 1
-            return cache
-
-        self.counters.repaint_boundary_rebuilds += 1
-        parts: list[_CommandPart | _BoundaryPart] = []
-        local_states: dict[Node, PaintState] = {}
-        self._paint_node_body(
-            node,
-            index + 1,
-            PaintState(),
-            node.offset,
-            [],
-            local_states,
-            parts,
-        )
-        fragment = _BoundaryFragment(tuple(parts), signature, tuple(local_states.items()))
-        node.paint_caches[index] = fragment
-        return fragment
-
-    def _emit_fragment(
-        self,
-        fragment: _BoundaryFragment,
-        state: PaintState,
-        delta: Offset,
-        commands: list[Any],
-        collected: dict[Node, PaintState] | None,
-    ) -> None:
-        for child_node, child_state in fragment.states:
-            mapped_state = state.map_child_state(child_state, delta)
-            self._record_paint_state(child_node, mapped_state, collected)
-
-        for part in fragment.parts:
-            if isinstance(part, _CommandPart):
-                commands.append(state.flatten_command(part.command, delta=delta))
-                continue
-
-            nested_commands: list[Any] = []
-            nested_states: dict[Node, PaintState] = {}
-            self._emit_boundary(
-                part.node,
-                part.index,
-                part.state,
-                part.frame_offset,
-                nested_commands,
-                nested_states,
-            )
-            for command in nested_commands:
-                commands.append(state.flatten_command(command, delta=delta))
-            for child_node, child_state in nested_states.items():
-                mapped_state = state.map_child_state(child_state, delta)
-                self._record_paint_state(child_node, mapped_state, collected)
-
-    def _boundary_signature(self, node: Node) -> tuple[Any, ...]:
-        base = node.offset
-        entries: list[tuple[Any, ...]] = []
-
-        def walk(current: Node) -> None:
-            entries.append(
-                (
-                    id(current),
-                    current.offset.x - base.x,
-                    current.offset.y - base.y,
-                    current.size.width,
-                    current.size.height,
-                )
-            )
-            for child in current.children:
-                walk(child)
-
-        walk(node)
-        return tuple(entries)
-
-    def _emit_primitive(
-        self,
-        commands: list[Any],
-        parts: list[_CommandPart | _BoundaryPart] | None,
-        command: Any,
-    ) -> None:
-        if parts is not None:
-            parts.append(_CommandPart(command))
-        else:
-            commands.append(command)
-
-    def _paint_own_widget(
-        self,
-        node: Node,
-        state: PaintState,
-        frame_offset: Offset,
-        commands: list[Any],
-        parts: list[_CommandPart | _BoundaryPart] | None = None,
-    ) -> None:
-        widget = node.widget
-
-        if isinstance(widget, Box):
-            style = widget.style
-
-            if isinstance(style, SurfaceStyle):
-                rect = self._node_rect(node, frame_offset)
-                radius = min(style.radius, min(rect.width, rect.height) / 2.0)
-
-                if style.shadow is not None and style.shadow.color.a > 0.0:
-                    command = state.apply_opacity(style.shadow.color.a).flatten_command(
-                        DropShadow(
-                            rect,
-                            radius,
-                            style.shadow.offset,
-                            style.shadow.blur,
-                            style.shadow.color,
-                        )
-                    )
-                    self._emit_primitive(commands, parts, command)
-
-                if style.fill is not None and style.fill.a > 0.0:
-                    command = state.apply_opacity(style.fill.a).flatten_command(
-                        Fill(rect, radius, style.fill)
-                    )
-                    self._emit_primitive(commands, parts, command)
-
-                if style.border is not None and style.border.color.a > 0.0:
-                    command = state.apply_opacity(style.border.color.a).flatten_command(
-                        UniformBorder(
-                            rect,
-                            radius,
-                            style.border.width,
-                            style.border.color,
-                        )
-                    )
-                    self._emit_primitive(commands, parts, command)
-
-        elif isinstance(widget, Text):
-            style = widget.style
-
-            if not isinstance(style, TextStyle) or style.color is None or style.font is None:
-                raise TypeError("Text requires a complete TextStyle")
-
-            paragraph = node.shaped_paragraph
-
-            if paragraph is None:
-                raise RuntimeError("Text node has no shaped paragraph; layout must run first")
-
-            clip = None
-
-            if widget.overflow is TextOverflow.CLIP and widget.max_lines is not None:
-                clip = self._node_rect(node, frame_offset)
-                line_box_height = getattr(paragraph, "line_box_height", None)
-
-                if not isinstance(line_box_height, (int, float)) or isinstance(
-                    line_box_height, bool
-                ):
-                    line_box_height = widget.max_lines * style.font.size * style.font.line_height
-
-                clip = Rect(
-                    clip.x,
-                    clip.y,
-                    clip.width,
-                    min(clip.height, max(float(line_box_height), 0.0)),
-                )
-
-            origin = Offset(node.offset.x - frame_offset.x, node.offset.y - frame_offset.y)
-            command = state.apply_opacity(style.color.a).flatten_command(
-                GlyphRun(
-                    paragraph=paragraph,
-                    origin=origin,
-                    color=style.color,
-                    clip=clip,
-                )
-            )
-
-            self._emit_primitive(commands, parts, command)
 
     def _now(self) -> float:
         monotonic = getattr(self.platform, "monotonic", None)
