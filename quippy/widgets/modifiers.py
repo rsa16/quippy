@@ -139,29 +139,33 @@ class Padding(Modifier):
 
         return MeasureResult(size, place)
 
+    def _intrinsic_width(self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext) -> float:
+        insets = self._resolved(ctx)
+        return next_fn(_subtract_axis(height, insets.vertical)) + insets.horizontal
+
+    def _intrinsic_height(self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext) -> float:
+        insets = self._resolved(ctx)
+        return next_fn(_subtract_axis(width, insets.horizontal)) + insets.vertical
+
     def min_intrinsic_width(
         self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
     ) -> float:
-        insets = self._resolved(ctx)
-        return next_fn(_subtract_axis(height, insets.vertical)) + insets.horizontal
+        return self._intrinsic_width(next_fn, height, ctx)
 
     def max_intrinsic_width(
         self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
     ) -> float:
-        insets = self._resolved(ctx)
-        return next_fn(_subtract_axis(height, insets.vertical)) + insets.horizontal
+        return self._intrinsic_width(next_fn, height, ctx)
 
     def min_intrinsic_height(
         self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
     ) -> float:
-        insets = self._resolved(ctx)
-        return next_fn(_subtract_axis(width, insets.horizontal)) + insets.vertical
+        return self._intrinsic_height(next_fn, width, ctx)
 
     def max_intrinsic_height(
         self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
     ) -> float:
-        insets = self._resolved(ctx)
-        return next_fn(_subtract_axis(width, insets.horizontal)) + insets.vertical
+        return self._intrinsic_height(next_fn, width, ctx)
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,37 +204,37 @@ class Size(Modifier):
 
         return MeasureResult(size, inner.place)
 
-    def min_intrinsic_width(
-        self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
-    ) -> float:
+    def _intrinsic_width(self, next_fn: IntrinsicFn, height: float) -> float:
         if self.width is not None:
             return self.width
 
         return next_fn(height)
+
+    def _intrinsic_height(self, next_fn: IntrinsicFn, width: float) -> float:
+        if self.height is not None:
+            return self.height
+
+        return next_fn(width)
+
+    def min_intrinsic_width(
+        self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
+    ) -> float:
+        return self._intrinsic_width(next_fn, height)
 
     def max_intrinsic_width(
         self, next_fn: IntrinsicFn, height: float, ctx: MeasureContext
     ) -> float:
-        if self.width is not None:
-            return self.width
-
-        return next_fn(height)
+        return self._intrinsic_width(next_fn, height)
 
     def min_intrinsic_height(
         self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
     ) -> float:
-        if self.height is not None:
-            return self.height
-
-        return next_fn(width)
+        return self._intrinsic_height(next_fn, width)
 
     def max_intrinsic_height(
         self, next_fn: IntrinsicFn, width: float, ctx: MeasureContext
     ) -> float:
-        if self.height is not None:
-            return self.height
-
-        return next_fn(width)
+        return self._intrinsic_height(next_fn, width)
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,10 +260,10 @@ class Align(Modifier):
             constraints.max_height if math.isfinite(constraints.max_height) else inner.size.height
         )
         size = constraints.constrain(GeometrySize(width, height))
-        fx = (self.alignment.x + 1.0) / 2.0
-        fy = (self.alignment.y + 1.0) / 2.0
-        dx = (size.width - inner.size.width) * fx
-        dy = (size.height - inner.size.height) * fy
+        x_fraction = (self.alignment.x + 1.0) / 2.0
+        y_fraction = (self.alignment.y + 1.0) / 2.0
+        dx = (size.width - inner.size.width) * x_fraction
+        dy = (size.height - inner.size.height) * y_fraction
 
         def place(offset: Offset) -> None:
             inner.place(Offset(offset.x + dx, offset.y + dy))

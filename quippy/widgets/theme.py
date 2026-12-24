@@ -21,7 +21,7 @@ class Theme(Layout):
     Pass either a ``ThemeData`` value or a signal that provides one.
     """
 
-    theme: ThemeData | Signal[ThemeData] = field(default_factory=ThemeData.light)
+    theme: ThemeData | Signal[ThemeData] = field(init=False)
     _signal_fields: ClassVar[frozenset[str]] = frozenset({"theme"})
 
     @property

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
 
@@ -129,7 +129,7 @@ class TextMeasurer(Protocol):
 class Text(Leaf):
     """A display-only leaf that measures and paints one styled paragraph."""
 
-    text: str = ""
+    text: str = field(init=False)
     text_align: TextAlign = TextAlign.START
     wrap: bool = True
     max_lines: int | None = None
@@ -200,65 +200,40 @@ class Text(Leaf):
     def _derived_semantics(self) -> Semantics | None:
         return Semantics(role=SemanticsRole.TEXT, label=self.text)
 
-    def min_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
+    def _intrinsic_query(self, ctx: MeasureContext, value: float, method_name: str) -> float:
         measurer = self._measurer(ctx)
-
+        method = getattr(measurer, method_name)
         return float(
-            measurer.min_intrinsic_width(
+            method(
                 self.text,
                 self._resolved_style(),
                 self.paragraph_options(),
-                height,
+                value,
                 ctx.direction,
             )
         )
+
+    def min_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
+        return self._intrinsic_query(ctx, height, "min_intrinsic_width")
 
     def max_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
-        measurer = self._measurer(ctx)
-
-        return float(
-            measurer.max_intrinsic_width(
-                self.text,
-                self._resolved_style(),
-                self.paragraph_options(),
-                height,
-                ctx.direction,
-            )
-        )
+        return self._intrinsic_query(ctx, height, "max_intrinsic_width")
 
     def min_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
-        measurer = self._measurer(ctx)
-
-        return float(
-            measurer.min_intrinsic_height(
-                self.text,
-                self._resolved_style(),
-                self.paragraph_options(),
-                width,
-                ctx.direction,
-            )
-        )
+        return self._intrinsic_query(ctx, width, "min_intrinsic_height")
 
     def max_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
-        measurer = self._measurer(ctx)
-
-        return float(
-            measurer.max_intrinsic_height(
-                self.text,
-                self._resolved_style(),
-                self.paragraph_options(),
-                width,
-                ctx.direction,
-            )
-        )
+        return self._intrinsic_query(ctx, width, "max_intrinsic_height")
 
     def measure(self, ctx: MeasureContext) -> Size:
         measurer = self._measurer(ctx)
+        style = self._resolved_style()
+        paragraph = self.paragraph_options()
 
         handle = measurer.shape(
             self.text,
-            self._resolved_style(),
-            self.paragraph_options(),
+            style,
+            paragraph,
             ctx.constraints,
             ctx.direction,
         )

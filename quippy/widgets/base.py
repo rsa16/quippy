@@ -37,29 +37,15 @@ class Widget(WidgetSpec):
         if self.semantics is not None and not isinstance(self.semantics, Semantics):
             raise TypeError("semantics must be a Semantics or None")
 
-        if self.style is not None:
-            if not isinstance(self.style, Style):
+        style = self.style
+        if style is not None:
+            if not isinstance(style, Style):
                 raise TypeError("style must be a Style or None")
-            if isinstance(self.style, TextStyle) and (
-                self.style.font is None or self.style.color is None
-            ):
+            if isinstance(style, TextStyle) and (style.font is None or style.color is None):
                 active_theme = theme() if in_composition() else ThemeData.light()
-                object.__setattr__(
-                    self,
-                    "style",
-                    TextStyle(
-                        font=(
-                            active_theme.typography.body
-                            if self.style.font is None
-                            else self.style.font
-                        ),
-                        color=(
-                            active_theme.colors.text
-                            if self.style.color is None
-                            else self.style.color
-                        ),
-                    ),
-                )
+                font = active_theme.typography.body if style.font is None else style.font
+                color = active_theme.colors.text if style.color is None else style.color
+                object.__setattr__(self, "style", TextStyle(font=font, color=color))
 
         if not isinstance(self, Composite):
             for item in fields(self):

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from .._internal import non_negative
 from ..geometry import (
@@ -33,6 +34,51 @@ class _LayoutChild(Protocol):
     widget: Widget
 
 
+class _AxisPlacement(NamedTuple):
+    min_extent: float
+    max_extent: float
+    offset: float | None
+    trailing: float
+
+
+def _enter_composition[T](container: T) -> T:
+    push_composition(container)
+    return container
+
+
+def _exit_composition(exc_type: Any, exc: Any, tb: Any) -> None:
+    container = pop_composition()
+    if exc_type is None:
+        emit_composition(container)
+
+
+def _single_modifier[T](child: _LayoutChild, modifier_type: type[T], message: str) -> T | None:
+    matches = [
+        modifier for modifier in child.widget.modifiers if isinstance(modifier, modifier_type)
+    ]
+
+    if len(matches) > 1:
+        raise LayoutError(message)
+
+    return matches[0] if matches else None
+
+
+def _total_gap(gap: float, child_count: int) -> float:
+    return gap * max(0, child_count - 1)
+
+
+def _sum_main_intrinsic(
+    ctx: MeasureContext,
+    gap: float,
+    query: Callable[[Any], float],
+) -> float:
+    return _total_gap(gap, len(ctx.children)) + sum(query(child) for child in ctx.children)
+
+
+def _max_cross_intrinsic(ctx: MeasureContext, query: Callable[[Any], float]) -> float:
+    return max((query(child) for child in ctx.children), default=0.0)
+
+
 @dataclass(frozen=True, slots=True, init=False)
 class Box(Layout):
     """A container that overlays children within a styled surface.
@@ -40,7 +86,7 @@ class Box(Layout):
     Use it directly as a widget or inside ``compose`` as a context manager.
     """
 
-    alignment: Alignment = field(default_factory=lambda: Alignment.top_left)
+    alignment: Alignment = field(init=False)
 
     def __init__(
         self,
@@ -87,13 +133,10 @@ class Box(Layout):
         )
 
     def __enter__(self) -> Box:
-        push_composition(self)
-        return self
+        return _enter_composition(self)
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        container = pop_composition()
-        if exc_type is None:
-            emit_composition(container)
+        _exit_composition(exc_type, exc, tb)
 
     def measure_policy(self, ctx: MeasureContext) -> Size:
         constraints = ctx.constraints
@@ -117,24 +160,24 @@ class Box(Layout):
         width = max((size.width for _, size in non_positioned), default=0.0)
         height = max((size.height for _, size in non_positioned), default=0.0)
         size = constraints.constrain(Size(width, height))
-        fx = (self.alignment.x + 1.0) / 2.0
-        fy = (self.alignment.y + 1.0) / 2.0
+        x_fraction = (self.alignment.x + 1.0) / 2.0
+        y_fraction = (self.alignment.y + 1.0) / 2.0
 
         for child, child_size in non_positioned:
-            dx = (size.width - child_size.width) * fx
-            dy = (size.height - child_size.height) * fy
+            dx = (size.width - child_size.width) * x_fraction
+            dy = (size.height - child_size.height) * y_fraction
             ctx.place(child, Offset(dx, dy))
 
         for child, marker in positioned:
             left, right = _horizontal_positioned_edges(marker, ctx.direction)
-            min_width, max_width, offset_x, trailing_x = _positioned_axis(
+            horizontal = _positioned_axis(
                 leading=left,
                 trailing=right,
                 explicit=marker.width,
                 box_extent=size.width,
                 max_extent=constraints.max_width,
             )
-            min_height, max_height, offset_y, trailing_y = _positioned_axis(
+            vertical = _positioned_axis(
                 leading=marker.top,
                 trailing=marker.bottom,
                 explicit=marker.height,
@@ -143,22 +186,30 @@ class Box(Layout):
             )
             child_size = ctx.measure(
                 child,
-                BoxConstraints(min_width, max_width, min_height, max_height),
+                BoxConstraints(
+                    horizontal.min_extent,
+                    horizontal.max_extent,
+                    vertical.min_extent,
+                    vertical.max_extent,
+                ),
             )
-            dx = offset_x if offset_x is not None else size.width - trailing_x - child_size.width
-            dy = offset_y if offset_y is not None else size.height - trailing_y - child_size.height
+            dx = (
+                horizontal.offset
+                if horizontal.offset is not None
+                else size.width - horizontal.trailing - child_size.width
+            )
+            dy = (
+                vertical.offset
+                if vertical.offset is not None
+                else size.height - vertical.trailing - child_size.height
+            )
             ctx.place(child, Offset(dx, dy))
 
         return size
 
 
 def _positioned_modifier(child: _LayoutChild) -> Positioned | None:
-    markers = [modifier for modifier in child.widget.modifiers if isinstance(modifier, Positioned)]
-
-    if len(markers) > 1:
-        raise LayoutError("child may have at most one Positioned modifier")
-
-    return markers[0] if markers else None
+    return _single_modifier(child, Positioned, "child may have at most one Positioned modifier")
 
 
 def _horizontal_positioned_edges(
@@ -186,10 +237,10 @@ def _positioned_axis(
     explicit: float | None,
     box_extent: float,
     max_extent: float,
-) -> tuple[float, float, float | None, float]:
+) -> _AxisPlacement:
     if leading is not None and trailing is not None:
         child_extent = max(0.0, box_extent - leading - trailing)
-        return child_extent, child_extent, leading, trailing
+        return _AxisPlacement(child_extent, child_extent, leading, trailing)
 
     if explicit is not None:
         if leading is not None:
@@ -198,17 +249,17 @@ def _positioned_axis(
             offset = box_extent - trailing - explicit
         else:
             offset = 0.0
-        return explicit, explicit, offset, trailing or 0.0
+        return _AxisPlacement(explicit, explicit, offset, trailing or 0.0)
 
     if leading is not None:
         available = max(0.0, box_extent - leading)
-        return 0.0, available, leading, 0.0
+        return _AxisPlacement(0.0, available, leading, 0.0)
 
     if trailing is not None:
         available = max(0.0, box_extent - trailing)
-        return 0.0, available, None, trailing
+        return _AxisPlacement(0.0, available, None, trailing)
 
-    return 0.0, max_extent, 0.0, 0.0
+    return _AxisPlacement(0.0, max_extent, 0.0, 0.0)
 
 
 def _init_flex_widget(
@@ -280,8 +331,11 @@ def _main_axis_spacing(
         unit = free_space / count
         return unit / 2.0, unit
 
-    unit = free_space / (count + 1)
-    return unit, unit
+    if alignment is MainAxisAlignment.SPACE_EVENLY:
+        unit = free_space / (count + 1)
+        return unit, unit
+
+    raise ValueError(f"unsupported main axis alignment: {alignment}")
 
 
 def _cross_offset(
@@ -292,27 +346,28 @@ def _cross_offset(
     horizontal: bool,
     direction: Direction,
 ) -> float:
-    if alignment is CrossAxisAlignment.STRETCH or alignment is CrossAxisAlignment.START:
-        if alignment is CrossAxisAlignment.START and not horizontal and direction is Direction.RTL:
+    if alignment is CrossAxisAlignment.STRETCH:
+        return 0.0
+
+    if alignment is CrossAxisAlignment.START:
+        if not horizontal and direction is Direction.RTL:
             return own_cross - child_cross
         return 0.0
 
     if alignment is CrossAxisAlignment.CENTER:
         return (own_cross - child_cross) / 2.0
 
-    if not horizontal and direction is Direction.RTL:
-        return 0.0
+    if alignment is CrossAxisAlignment.END:
+        if not horizontal and direction is Direction.RTL:
+            return 0.0
+        return own_cross - child_cross
 
-    return own_cross - child_cross
+    raise ValueError(f"unsupported cross axis alignment: {alignment}")
 
 
 def _child_weight_flex(child: _LayoutChild) -> float | None:
-    weights = [modifier for modifier in child.widget.modifiers if isinstance(modifier, Weight)]
-
-    if len(weights) > 1:
-        raise LayoutError("child may have at most one Weight modifier")
-
-    return weights[0].flex if weights else None
+    weight = _single_modifier(child, Weight, "child may have at most one Weight modifier")
+    return weight.flex if weight is not None else None
 
 
 def _flex_child_constraints(
@@ -368,7 +423,7 @@ def _measure_flex(
         )
         pending_sizes[index] = ctx.measure(child, child_constraints)
 
-    gaps_total = gap * max(0, len(children) - 1)
+    gaps_total = _total_gap(gap, len(children))
 
     if has_weights:
         fixed_main = sum(
@@ -407,11 +462,11 @@ def _measure_flex(
         raw_main = content_main
 
     if horizontal:
-        own_main = min(max(raw_main, constraints.min_width), constraints.max_width)
-        own_cross = min(max(content_cross, constraints.min_height), constraints.max_height)
+        own = constraints.constrain(Size(raw_main, content_cross))
+        own_main, own_cross = own.width, own.height
     else:
-        own_main = min(max(raw_main, constraints.min_height), constraints.max_height)
-        own_cross = min(max(content_cross, constraints.min_width), constraints.max_width)
+        own = constraints.constrain(Size(content_cross, raw_main))
+        own_cross, own_main = own.width, own.height
 
     free_space = max(0.0, own_main - content_main)
     leading, extra_between = _main_axis_spacing(main_axis_alignment, free_space, len(children))
@@ -509,13 +564,10 @@ class Row(Layout):
         )
 
     def __enter__(self) -> Row:
-        push_composition(self)
-        return self
+        return _enter_composition(self)
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        container = pop_composition()
-        if exc_type is None:
-            emit_composition(container)
+        _exit_composition(exc_type, exc, tb)
 
     def measure_policy(self, ctx: MeasureContext) -> Size:
         return _measure_flex(
@@ -528,23 +580,29 @@ class Row(Layout):
         )
 
     def min_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
-        gaps = self.gap * max(0, len(ctx.children) - 1)
-        return gaps + sum(ctx.min_intrinsic_width(child, height) for child in ctx.children)
+        return _sum_main_intrinsic(
+            ctx,
+            self.gap,
+            lambda child: ctx.min_intrinsic_width(child, height),
+        )
 
     def max_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
-        gaps = self.gap * max(0, len(ctx.children) - 1)
-        return gaps + sum(ctx.max_intrinsic_width(child, height) for child in ctx.children)
+        return _sum_main_intrinsic(
+            ctx,
+            self.gap,
+            lambda child: ctx.max_intrinsic_width(child, height),
+        )
 
     def min_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
-        return max(
-            (ctx.min_intrinsic_height(child, width) for child in ctx.children),
-            default=0.0,
+        return _max_cross_intrinsic(
+            ctx,
+            lambda child: ctx.min_intrinsic_height(child, width),
         )
 
     def max_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
-        return max(
-            (ctx.max_intrinsic_height(child, width) for child in ctx.children),
-            default=0.0,
+        return _max_cross_intrinsic(
+            ctx,
+            lambda child: ctx.max_intrinsic_height(child, width),
         )
 
 
@@ -603,13 +661,10 @@ class Column(Layout):
         )
 
     def __enter__(self) -> Column:
-        push_composition(self)
-        return self
+        return _enter_composition(self)
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        container = pop_composition()
-        if exc_type is None:
-            emit_composition(container)
+        _exit_composition(exc_type, exc, tb)
 
     def measure_policy(self, ctx: MeasureContext) -> Size:
         return _measure_flex(
@@ -622,24 +677,30 @@ class Column(Layout):
         )
 
     def min_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
-        return max(
-            (ctx.min_intrinsic_width(child, height) for child in ctx.children),
-            default=0.0,
+        return _max_cross_intrinsic(
+            ctx,
+            lambda child: ctx.min_intrinsic_width(child, height),
         )
 
     def max_intrinsic_width(self, height: float, ctx: MeasureContext) -> float:
-        return max(
-            (ctx.max_intrinsic_width(child, height) for child in ctx.children),
-            default=0.0,
+        return _max_cross_intrinsic(
+            ctx,
+            lambda child: ctx.max_intrinsic_width(child, height),
         )
 
     def min_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
-        gaps = self.gap * max(0, len(ctx.children) - 1)
-        return gaps + sum(ctx.min_intrinsic_height(child, width) for child in ctx.children)
+        return _sum_main_intrinsic(
+            ctx,
+            self.gap,
+            lambda child: ctx.min_intrinsic_height(child, width),
+        )
 
     def max_intrinsic_height(self, width: float, ctx: MeasureContext) -> float:
-        gaps = self.gap * max(0, len(ctx.children) - 1)
-        return gaps + sum(ctx.max_intrinsic_height(child, width) for child in ctx.children)
+        return _sum_main_intrinsic(
+            ctx,
+            self.gap,
+            lambda child: ctx.max_intrinsic_height(child, width),
+        )
 
 
 @dataclass(frozen=True, slots=True, init=False)
