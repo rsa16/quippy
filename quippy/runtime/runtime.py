@@ -13,7 +13,6 @@ Usage:
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
 from .._internal import (
@@ -42,7 +41,6 @@ from ..widgets import (
     Clip,
     Composite,
     Layout,
-    Modifier,
     Opacity,
     RepaintBoundary,
     Text,
@@ -50,7 +48,7 @@ from ..widgets import (
     Transform,
     Widget,
 )
-from ._layout import LayoutPass, mark_layout_dirty
+from ._layout import LayoutPass, mark_layout_dirty, typed_modifiers
 from ._reconcile import (
     DirtyEffects,
     Node,
@@ -58,9 +56,23 @@ from ._reconcile import (
     _BoundaryFragment,
     _BoundaryPart,
     _CommandPart,
+    theme_provider,
 )
 from ._scheduling import FrameCallback, FrameScheduling
 from .snapshots import MutableCounters, NodeSnapshot
+
+
+def resolve_theme(theme: ThemeData | Signal[ThemeData] | None) -> ThemeData | Signal[ThemeData]:
+    """Resolve and validate an App or Runtime theme option."""
+    if theme is None:
+        return ThemeData.light()
+    if isinstance(theme, ThemeData):
+        return theme
+    if isinstance(theme, Signal):
+        if not isinstance(untrack(lambda: theme.value), ThemeData):
+            raise TypeError("theme Signal must hold ThemeData")
+        return theme
+    raise TypeError("theme must be ThemeData or Signal[ThemeData]")
 
 
 class Runtime:
@@ -83,52 +95,21 @@ class Runtime:
         self.direction = direction
         self.viewport_size = Size(viewport_width, viewport_height)
 
-        resolved_theme: ThemeData | Signal[ThemeData]
-
-        if theme is None:
-            resolved_theme = ThemeData.light()
-        elif isinstance(theme, ThemeData):
-            resolved_theme = theme
-        elif isinstance(theme, Signal):
-            if not isinstance(untrack(lambda: theme.value), ThemeData):
-                raise TypeError("theme Signal must hold ThemeData")
-
-            resolved_theme = theme
-        else:
-            raise TypeError("theme must be ThemeData or Signal[ThemeData]")
-
-        self.theme: ThemeData | Signal[ThemeData] = resolved_theme
+        self.theme: ThemeData | Signal[ThemeData] = resolve_theme(theme)
 
         self._reconciler = Reconciler(
             on_dirty=self._apply_effects,
             on_build=self._record_build,
-            root_theme=self._theme_provider(),
+            root_theme=theme_provider(self.theme),
         )
         self.counters = MutableCounters()
-        self.build_log: list[str] = []
         self.current_display_list: tuple[Any, ...] = ()
         self.last_display_list: tuple[Any, ...] | None = None
         self._layout_dirty = False
         self._paint_dirty = False
         self._semantics_dirty = True
-        self._dispatch_dirty = False
         self._semantics: SemanticsTree | None = None
         self._scheduling = FrameScheduling(self._now)
-
-    def _theme_provider(self) -> Callable[[], object]:
-        source = self.theme
-
-        if isinstance(source, Signal):
-
-            def read_signal() -> object:
-                return source.value
-
-            return read_signal
-
-        def read_static() -> object:
-            return source
-
-        return read_static
 
     @property
     def root(self) -> Node | None:
@@ -163,7 +144,6 @@ class Runtime:
         finally:
             self._layout_dirty = False
             self._paint_dirty = False
-            self._dispatch_dirty = False
             self._semantics_dirty = False
             self._semantics = None
 
@@ -177,9 +157,6 @@ class Runtime:
         if effects.semantics:
             self._mark_semantics(node)
 
-        if effects.dispatch:
-            self._mark_dispatch(node)
-
     def _mark_layout(self, node: Node | None, *, axes: int = 3) -> None:
         target = node if node is not None else self.root
 
@@ -192,15 +169,10 @@ class Runtime:
         self._semantics_dirty = True
 
     def _record_build(self, composite: Composite, rebuilt: bool) -> None:
-        name = type(composite).__name__
-
         if rebuilt:
             self.counters.rebuilds += 1
-            self.build_log.append(f"{name}:rebuild")
-
         else:
             self.counters.builds += 1
-            self.build_log.append(f"{name}:build")
 
     def _mark_paint(self, node: Node | None) -> None:
         self._paint_dirty = True
@@ -219,9 +191,6 @@ class Runtime:
     def _mark_semantics(self, _node: Node | None) -> None:
         self._semantics_dirty = True
         self._paint_dirty = True
-
-    def _mark_dispatch(self, _node: Node | None) -> None:
-        self._dispatch_dirty = True
 
     def set_viewport(self, width: float, height: float) -> None:
         require_ui_thread()
@@ -299,10 +268,6 @@ class Runtime:
     ) -> None:
         if collected is not None:
             collected[node] = state
-        else:
-            node.committed_transform = state.transform
-            node.committed_clip = state.clip
-            node.committed_opacity = state.opacity
 
     def _paint_node_body(
         self,
@@ -314,9 +279,7 @@ class Runtime:
         collected: dict[Node, PaintState] | None = None,
         parts: list[_CommandPart | _BoundaryPart] | None = None,
     ) -> None:
-        modifiers = tuple(
-            modifier for modifier in node.widget.modifiers if isinstance(modifier, Modifier)
-        )
+        modifiers = typed_modifiers(node.widget)
 
         for index in range(start_index, len(modifiers)):
             modifier = modifiers[index]

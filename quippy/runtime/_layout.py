@@ -64,6 +64,15 @@ class LayoutNode(Protocol):
     offset: Offset
 
 
+def typed_modifiers(widget: Widget) -> tuple[Modifier, ...]:
+    """Return the widget's modifiers that participate in measure/paint chains."""
+    return tuple(modifier for modifier in widget.modifiers if isinstance(modifier, Modifier))
+
+
+def _intrinsic_index(*, width: bool, minimum: bool) -> int:
+    return (0 if width else 2) + (0 if minimum else 1)
+
+
 def mark_layout_dirty(node: LayoutNode, axes: int = BOTH_AXES) -> None:
     """Mark ``node`` dirty on ``axes`` and propagate per-axis to relayout boundaries."""
     current: LayoutNode | None = node
@@ -124,11 +133,6 @@ class LayoutPass:
             result.place(candidate.offset)
 
         return root.size
-
-    def measure_node(self, node: LayoutNode, constraints: BoxConstraints) -> Size:
-        """Measure one retained node and return its size."""
-        direction = self._effective_direction(node, self._direction)
-        return self._measure_node(node, constraints, direction).size
 
     def _dirty_candidates(self, root: LayoutNode) -> list[LayoutNode]:
         candidates: list[LayoutNode] = []
@@ -256,9 +260,7 @@ class LayoutPass:
 
             return MeasureResult(size, place)
 
-        modifiers = tuple(
-            modifier for modifier in node.widget.modifiers if isinstance(modifier, Modifier)
-        )
+        modifiers = typed_modifiers(node.widget)
 
         def run_chain(index: int, current_constraints: BoxConstraints) -> MeasureResult:
             if index >= len(modifiers):
@@ -385,10 +387,7 @@ class LayoutPass:
             return node.content_size.width if is_width else node.content_size.height
 
         fn: Callable[[float], float] = base_fn
-        modifiers = tuple(
-            modifier for modifier in widget.modifiers if isinstance(modifier, Modifier)
-        )
-        for modifier in reversed(modifiers):
+        for modifier in reversed(typed_modifiers(widget)):
             hook = getattr(modifier, name)
             next_fn = fn
 
@@ -404,18 +403,6 @@ class LayoutPass:
 
         return float(fn(argument))
 
-    def intrinsic_width(self, node: LayoutNode, height: float, *, minimum: bool) -> float:
-        """Return the node's intrinsic width for ``height``."""
-        index = 0 if minimum else 1
-
-        return self._intrinsic(node, index, height, self._direction)
-
-    def intrinsic_height(self, node: LayoutNode, width: float, *, minimum: bool) -> float:
-        """Return the node's intrinsic height for ``width``."""
-        index = 2 if minimum else 3
-
-        return self._intrinsic(node, index, width, self._direction)
-
 
 class _MeasureSession:
     """Track one layout node's child measures, placements, and intrinsic queries."""
@@ -423,11 +410,9 @@ class _MeasureSession:
     def __init__(self, layout_pass: LayoutPass, node: LayoutNode) -> None:
         self._layout_pass = layout_pass
         self._node = node
-        self._child_ids = {id(child) for child in node.children}
         self.child_nodes = {id(child): child for child in node.children}
         self.measured: set[int] = set()
         self.placed: set[int] = set()
-        self.results: dict[int, MeasureResult] = {}
         self.placements: dict[int, Offset] = {}
 
     @property
@@ -437,7 +422,7 @@ class _MeasureSession:
     def measure(self, child: Any, constraints: BoxConstraints) -> Size:
         key = id(child)
 
-        if key not in self._child_ids:
+        if key not in self.child_nodes:
             raise LayoutError("measure called for a non-child node")
 
         if key in self.measured:
@@ -449,13 +434,12 @@ class _MeasureSession:
             constraints,
             self._node.direction,
         )
-        self.results[key] = result
         return result.size
 
     def place(self, child: Any, offset: Offset) -> None:
         key = id(child)
 
-        if key not in self._child_ids:
+        if key not in self.child_nodes:
             raise LayoutError("place called for a non-child node")
 
         if key not in self.measured:
@@ -468,14 +452,14 @@ class _MeasureSession:
         self.placements[key] = offset
 
     def intrinsic_width(self, child: Any, height: float = 0.0, *, minimum: bool) -> float:
-        index = 0 if minimum else 1
+        index = _intrinsic_index(width=True, minimum=minimum)
 
         return self._layout_pass._intrinsic(
             cast(LayoutNode, child), index, height, self._node.direction
         )
 
     def intrinsic_height(self, child: Any, width: float = 0.0, *, minimum: bool) -> float:
-        index = 2 if minimum else 3
+        index = _intrinsic_index(width=False, minimum=minimum)
 
         return self._layout_pass._intrinsic(
             cast(LayoutNode, child), index, width, self._node.direction
@@ -504,12 +488,12 @@ class _IntrinsicSession:
         raise LayoutError("place is not available during intrinsic queries")
 
     def intrinsic_width(self, child: Any, height: float = 0.0, *, minimum: bool) -> float:
-        index = 0 if minimum else 1
+        index = _intrinsic_index(width=True, minimum=minimum)
 
         return self._layout_pass._intrinsic(cast(LayoutNode, child), index, height, self._direction)
 
     def intrinsic_height(self, child: Any, width: float = 0.0, *, minimum: bool) -> float:
-        index = 2 if minimum else 3
+        index = _intrinsic_index(width=False, minimum=minimum)
 
         return self._layout_pass._intrinsic(cast(LayoutNode, child), index, width, self._direction)
 

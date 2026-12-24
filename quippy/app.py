@@ -19,8 +19,9 @@ from typing import Any, NoReturn
 
 from ._internal import ErrorCollector, discard_effects, require_ui_thread
 from .geometry import Direction
-from .reactive import Signal, untrack
+from .reactive import Signal
 from .runtime import Runtime
+from .runtime.runtime import resolve_theme
 from .style import Color
 from .theme import ThemeData
 from .widgets import Widget
@@ -122,20 +123,8 @@ class App:
         if not isinstance(root, Widget):
             raise TypeError("root must be a Widget")
 
-        resolved_theme: ThemeData | Signal[ThemeData]
-        if theme is None:
-            resolved_theme = ThemeData.light()
-        elif isinstance(theme, ThemeData):
-            resolved_theme = theme
-        elif isinstance(theme, Signal):
-            if not isinstance(untrack(lambda: theme.value), ThemeData):
-                raise TypeError("theme Signal must hold ThemeData")
-            resolved_theme = theme
-        else:
-            raise TypeError("theme must be ThemeData or Signal[ThemeData]")
-
         self.root = root
-        self.theme = resolved_theme
+        self.theme = resolve_theme(theme)
         self.platform = platform
         self.renderer = renderer
         self.text_measurer = text_measurer
@@ -217,17 +206,11 @@ class App:
         runtime.mount(self.root)
 
     def _raise_after_shutdown(self, exc: BaseException) -> NoReturn:
-        teardown_error = self._shutdown_capturing_error()
-        if teardown_error is not None:
-            raise exc from teardown_error
-        raise exc
-
-    def _shutdown_capturing_error(self) -> BaseException | None:
         try:
             self._shutdown()
-        except BaseException as error:
-            return error
-        return None
+        except BaseException as teardown_error:
+            raise exc from teardown_error
+        raise exc
 
     def _take_posted(self) -> list[tuple[Callable[..., Any], tuple[Any, ...]]]:
         with self._lock:
@@ -310,27 +293,24 @@ class App:
             if callable(runner):
                 runner()
 
-    def _dispatch_events(self, runtime: Runtime, events: tuple[Any, ...]) -> None:
-        for event in events:
+    def _drain(self, runtime: Runtime, items: Any, invoke: Callable[[Any], None]) -> None:
+        for item in items:
             if self._closing:
                 return
-            self._dispatch_event(event)
+            invoke(item)
             if self._closing:
                 return
             runtime.commit_boundary()
+
+    def _dispatch_events(self, runtime: Runtime, events: tuple[Any, ...]) -> None:
+        self._drain(runtime, events, self._dispatch_event)
 
     def _run_posted(
         self,
         runtime: Runtime,
         callbacks: list[tuple[Callable[..., Any], tuple[Any, ...]]],
     ) -> None:
-        for callback, args in callbacks:
-            if self._closing:
-                return
-            callback(*args)
-            if self._closing:
-                return
-            runtime.commit_boundary()
+        self._drain(runtime, callbacks, lambda callback: callback[0](*callback[1]))
 
     def _wait_if_idle(self, runtime: Runtime) -> None:
         self._sync_deadline()
@@ -343,24 +323,27 @@ class App:
         if not has_next_work:
             self.platform.wait_for_event(runtime.nearest_deadline)
 
+    def _stop_if_closing(self) -> bool:
+        if not self._closing:
+            return False
+        self._shutdown()
+        return True
+
     def _process_turn(self, runtime: Runtime) -> None:
         events = self.platform.poll_events()
         callbacks = self._take_posted()
 
         self._dispatch_events(runtime, events)
-        if self._closing:
-            self._shutdown()
+        if self._stop_if_closing():
             return
 
         self._run_posted(runtime, callbacks)
-        if self._closing:
-            self._shutdown()
+        if self._stop_if_closing():
             return
 
         if runtime.frame_due():
             runtime.run_frame()
-            if self._closing:
-                self._shutdown()
+            if self._stop_if_closing():
                 return
 
         self._wait_if_idle(runtime)

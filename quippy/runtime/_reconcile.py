@@ -28,7 +28,6 @@ from ..geometry import (
     EdgeInsets,
     EdgeInsetsDirectional,
     Offset,
-    Rect,
     Size,
 )
 from ..reactive import Effect, Signal
@@ -63,20 +62,12 @@ def _positioned_modifiers(widget: Widget) -> tuple[Positioned, ...]:
     return tuple(modifier for modifier in widget.modifiers if isinstance(modifier, Positioned))
 
 
-def _theme_source_changed(old_source: object, new_source: object) -> bool:
-    if old_source is new_source:
-        return False
-    if isinstance(old_source, Signal) or isinstance(new_source, Signal):
-        return old_source is not new_source
-
-    return not values_equal(old_source, new_source)
-
-
-def _theme_source_provider(source: object) -> Callable[[], object]:
+def theme_provider(source: object) -> Callable[[], object]:
+    """Return a provider reading a Signal theme dynamically or a static theme."""
     if isinstance(source, Signal):
 
         def read_signal() -> object:
-            return cast(object, source.value)
+            return source.value
 
         return read_signal
 
@@ -84,6 +75,15 @@ def _theme_source_provider(source: object) -> Callable[[], object]:
         return source
 
     return read_static
+
+
+def _theme_source_changed(old_source: object, new_source: object) -> bool:
+    if old_source is new_source:
+        return False
+    if isinstance(old_source, Signal) or isinstance(new_source, Signal):
+        return old_source is not new_source
+
+    return not values_equal(old_source, new_source)
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,9 +134,6 @@ class Node:
     __slots__ = (
         "_composed_once",
         "children",
-        "committed_clip",
-        "committed_opacity",
-        "committed_transform",
         "composition_effect",
         "constraints",
         "content_size",
@@ -173,14 +170,6 @@ class Node:
         self.measure_result: MeasureResult | None = None
         self.shaped_paragraph: object | None = None
         self.paint_caches: dict[int, _BoundaryFragment] = {}
-        self.committed_transform: tuple[float, float, float, float] = (
-            1.0,
-            1.0,
-            0.0,
-            0.0,
-        )
-        self.committed_clip: Rect | None = None
-        self.committed_opacity = 1.0
         self._composed_once = False
         self.mounted = False
         self.disposed = False
@@ -190,8 +179,7 @@ def _cleanup_with_note(error: BaseException, cleanup: Callable[[], Any]) -> None
     try:
         cleanup()
     except BaseException as cleanup_error:
-        if hasattr(error, "add_note"):
-            error.add_note(f"teardown error: {cleanup_error!r}")
+        error.add_note(f"teardown error: {cleanup_error!r}")
 
 
 class Reconciler:
@@ -215,7 +203,7 @@ class Reconciler:
         while current is not None:
             widget = current.widget
             if isinstance(widget, Theme):
-                return _theme_source_provider(widget.theme)
+                return theme_provider(widget.theme)
 
             current = current.parent
         return self._root_theme
@@ -416,74 +404,119 @@ class Reconciler:
 
         if isinstance(new_widget, Composite):
             assert isinstance(old_widget, Composite)
-            change = classify_widget_change(old_widget, new_widget)
-
-            if not change.props_changed and not change.effects:
-                return node
-
-            node.widget = new_widget
-
-            if change.props_changed:
-                with hook_scope():
-                    new_widget.on_update(old_widget)
-
-            self._emit_effects(change.effects, node)
-
-            if parent_layout_changed and node.parent is not None:
-                self._on_dirty(DirtyEffects(layout=True), node.parent)
-
-            if change.props_changed:
-                assert node.composition_effect is not None
-                node.composition_effect.run()
-
-            return node
+            return self._reconcile_composite(
+                node,
+                old_widget,
+                new_widget,
+                parent_layout_changed=parent_layout_changed,
+            )
 
         if isinstance(new_widget, Layout):
             assert isinstance(old_widget, Layout)
-            theme_changed = isinstance(old_widget, Theme) and (
-                isinstance(new_widget, Theme)
-                and _theme_source_changed(old_widget.theme, new_widget.theme)
+            return self._reconcile_layout(
+                node,
+                old_widget,
+                new_widget,
+                parent_layout_changed=parent_layout_changed,
             )
-            change = classify_widget_change(old_widget, new_widget)
-            node.widget = new_widget
-            self._emit_effects(change.effects, node)
-            theme_readers = self._theme_readers_under(node) if theme_changed else []
-
-            if parent_layout_changed and node.parent is not None:
-                self._on_dirty(DirtyEffects(layout=True), node.parent)
-
-            old_count = len(node.children)
-            new_children = new_widget.children
-            new_count = len(new_children)
-            common = min(old_count, new_count)
-
-            for index in range(common):
-                child = self._reconcile(node.children[index], new_children[index])
-                node.children[index] = child
-
-            if old_count > new_count:
-                collector = ErrorCollector()
-
-                for child in node.children[new_count:]:
-                    collector.attempt(partial(self._unmount_subtree, child))
-
-                del node.children[new_count:]
-                self._on_dirty(DirtyEffects(layout=True), node)
-
-                collector.raise_if_any()
-            elif new_count > old_count:
-                for child_widget in new_children[old_count:]:
-                    node.children.append(self._instantiate(child_widget, node))
-
-                self._on_dirty(DirtyEffects(layout=True), node)
-
-            if theme_changed:
-                self._recompose_theme_readers(theme_readers)
-
-            return node
 
         assert isinstance(new_widget, Leaf)
         assert isinstance(old_widget, Leaf)
+        return self._reconcile_leaf(
+            node,
+            old_widget,
+            new_widget,
+            parent_layout_changed=parent_layout_changed,
+        )
+
+    def _reconcile_composite(
+        self,
+        node: Node,
+        old_widget: Composite,
+        new_widget: Composite,
+        *,
+        parent_layout_changed: bool,
+    ) -> Node:
+        change = classify_widget_change(old_widget, new_widget)
+
+        if not change.props_changed and not change.effects:
+            return node
+
+        node.widget = new_widget
+
+        if change.props_changed:
+            with hook_scope():
+                new_widget.on_update(old_widget)
+
+        self._emit_effects(change.effects, node)
+
+        if parent_layout_changed and node.parent is not None:
+            self._on_dirty(DirtyEffects(layout=True), node.parent)
+
+        if change.props_changed:
+            assert node.composition_effect is not None
+            node.composition_effect.run()
+
+        return node
+
+    def _reconcile_layout(
+        self,
+        node: Node,
+        old_widget: Layout,
+        new_widget: Layout,
+        *,
+        parent_layout_changed: bool,
+    ) -> Node:
+        theme_changed = isinstance(old_widget, Theme) and (
+            isinstance(new_widget, Theme)
+            and _theme_source_changed(old_widget.theme, new_widget.theme)
+        )
+        change = classify_widget_change(old_widget, new_widget)
+        node.widget = new_widget
+        self._emit_effects(change.effects, node)
+        theme_readers = self._theme_readers_under(node) if theme_changed else []
+
+        if parent_layout_changed and node.parent is not None:
+            self._on_dirty(DirtyEffects(layout=True), node.parent)
+
+        old_count = len(node.children)
+        new_children = new_widget.children
+        new_count = len(new_children)
+        common = min(old_count, new_count)
+
+        for index in range(common):
+            child = self._reconcile(node.children[index], new_children[index])
+            node.children[index] = child
+
+        if old_count > new_count:
+            collector = ErrorCollector()
+
+            for child in node.children[new_count:]:
+                collector.attempt(partial(self._unmount_subtree, child))
+
+            del node.children[new_count:]
+            self._on_dirty(DirtyEffects(layout=True), node)
+
+            collector.raise_if_any()
+        elif new_count > old_count:
+            for child_widget in new_children[old_count:]:
+                node.children.append(self._instantiate(child_widget, node))
+
+            self._on_dirty(DirtyEffects(layout=True), node)
+
+        if theme_changed:
+            self._recompose_theme_readers(theme_readers)
+
+        return node
+
+    def _reconcile_leaf(
+        self,
+        node: Node,
+        old_widget: Leaf,
+        new_widget: Leaf,
+        *,
+        parent_layout_changed: bool,
+    ) -> Node:
         change = classify_widget_change(old_widget, new_widget)
         node.widget = new_widget
         self._emit_effects(change.effects, node)
@@ -524,6 +557,15 @@ def _style_measure_projection(style: Style | None) -> object:
     return None
 
 
+def _axes_from_changes(width_changed: bool, height_changed: bool) -> int:
+    axes = 0
+    if width_changed:
+        axes |= WIDTH_AXIS
+    if height_changed:
+        axes |= HEIGHT_AXIS
+    return axes or BOTH_AXES
+
+
 def _value_axes(name: str, old_value: object, new_value: object) -> int:
     lower = name.lower()
 
@@ -537,50 +579,27 @@ def _value_axes(name: str, old_value: object, new_value: object) -> int:
         return WIDTH_AXIS
 
     if isinstance(old_value, EdgeInsets) and isinstance(new_value, EdgeInsets):
-        axes = 0
-
-        if old_value.left != new_value.left or old_value.right != new_value.right:
-            axes |= WIDTH_AXIS
-
-        if old_value.top != new_value.top or old_value.bottom != new_value.bottom:
-            axes |= HEIGHT_AXIS
-
-        return axes or BOTH_AXES
+        return _axes_from_changes(
+            old_value.left != new_value.left or old_value.right != new_value.right,
+            old_value.top != new_value.top or old_value.bottom != new_value.bottom,
+        )
 
     if isinstance(old_value, EdgeInsetsDirectional) and isinstance(
         new_value, EdgeInsetsDirectional
     ):
-        axes = 0
-
-        if old_value.start != new_value.start or old_value.end != new_value.end:
-            axes |= WIDTH_AXIS
-
-        if old_value.top != new_value.top or old_value.bottom != new_value.bottom:
-            axes |= HEIGHT_AXIS
-
-        return axes or BOTH_AXES
+        return _axes_from_changes(
+            old_value.start != new_value.start or old_value.end != new_value.end,
+            old_value.top != new_value.top or old_value.bottom != new_value.bottom,
+        )
 
     if isinstance(old_value, Alignment) and isinstance(new_value, Alignment):
-        axes = 0
-
-        if old_value.x != new_value.x:
-            axes |= WIDTH_AXIS
-
-        if old_value.y != new_value.y:
-            axes |= HEIGHT_AXIS
-
-        return axes or BOTH_AXES
+        return _axes_from_changes(old_value.x != new_value.x, old_value.y != new_value.y)
 
     if isinstance(old_value, Size) and isinstance(new_value, Size):
-        axes = 0
-
-        if old_value.width != new_value.width:
-            axes |= WIDTH_AXIS
-
-        if old_value.height != new_value.height:
-            axes |= HEIGHT_AXIS
-
-        return axes or BOTH_AXES
+        return _axes_from_changes(
+            old_value.width != new_value.width,
+            old_value.height != new_value.height,
+        )
 
     if (
         isinstance(old_value, (tuple, list))
