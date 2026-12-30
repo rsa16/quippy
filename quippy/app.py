@@ -24,7 +24,7 @@ from .runtime import Runtime
 from .runtime.runtime import resolve_theme
 from .style import Color
 from .theme import ThemeData
-from .widgets import Widget
+from .widgets import FontConfig, NativeTextMeasurer, TextMeasurer, Widget
 
 _WHITE = Color(1.0, 1.0, 1.0, 1.0)
 
@@ -100,7 +100,10 @@ class App:
     """Runs a widget tree through its platform and renderer backends.
 
     Backends can be passed in at creation or replaced before the app starts,
-    as TestHarness does.
+    as TestHarness does. ``fonts`` configures the default native text engine;
+    explicit ``text_measurer`` injection bypasses it. Font files are validated
+    when configured, raising ``OSError`` for missing files and ``ValueError``
+    for unparseable data.
     """
 
     def __init__(
@@ -119,15 +122,28 @@ class App:
         background: Color = _WHITE,
         direction: Direction = Direction.LTR,
         theme: ThemeData | Signal[ThemeData] | None = None,
+        fonts: FontConfig | None = None,
     ) -> None:
         if not isinstance(root, Widget):
             raise TypeError("root must be a Widget")
+        if fonts is not None and not isinstance(fonts, FontConfig):
+            raise TypeError("fonts must be FontConfig or None")
 
         self.root = root
         self.theme = resolve_theme(theme)
         self.platform = platform
         self.renderer = renderer
-        self.text_measurer = text_measurer
+        self.fonts = fonts if fonts is not None else FontConfig()
+        self.text_measurer: TextMeasurer | None
+
+        if text_measurer is None:
+            measurer = NativeTextMeasurer(self.fonts)
+            if fonts is not None:
+                measurer.ensure_engine()
+            self.text_measurer = measurer
+        else:
+            self.text_measurer = text_measurer
+
         self.title = title
         self.width = width
         self.height = height

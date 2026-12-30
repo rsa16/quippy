@@ -31,6 +31,9 @@ from .modifiers import (
 )
 from .state import State
 from .text import (
+    DEFAULT_FONT_FAMILY,
+    FontConfig,
+    NativeTextMeasurer,
     ParagraphOptions,
     ShapedParagraph,
     Text,
@@ -41,6 +44,7 @@ from .text import (
 from .theme import Theme
 
 __all__ = [
+    "DEFAULT_FONT_FAMILY",
     "Align",
     "Box",
     "Clip",
@@ -48,12 +52,14 @@ __all__ = [
     "Composite",
     "CustomLayout",
     "Directionality",
+    "FontConfig",
     "Layout",
     "LayoutError",
     "Leaf",
     "MeasureContext",
     "MeasureResult",
     "Modifier",
+    "NativeTextMeasurer",
     "Opacity",
     "Padding",
     "ParagraphOptions",

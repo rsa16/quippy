@@ -12,6 +12,7 @@ Also read:
 Requirements:
 
 - `uv` for dependency management and Python installation.
+- Rust toolchain (`cargo`/`rustc`) for the `quippy._native` extension.
 - Python 3.12 is pinned in `.python-version`; the package supports Python `>=3.12` and CI checks Python 3.12 and 3.14.
 
 Install the locked dependencies and local hooks:
@@ -35,7 +36,7 @@ make check
 1. `make format-check` — `uv run ruff format --check .`
 2. `make lint` — `uv run ruff check .`
 3. `make typecheck` — `uv run mypy quippy tests`
-4. `make test` — `uv run pytest`
+4. `make test` — builds `quippy._native`, then runs `uv run pytest`
 
 
 ```sh

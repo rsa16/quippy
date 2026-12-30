@@ -20,6 +20,12 @@ from .fakes import (
     RecordingRendererBackend,
 )
 from .harness import HarnessCounters, TestHarness
+from .native import (
+    NativeDiagnostics,
+    extension_version,
+    native_diagnostics,
+    package_version,
+)
 
 __all__ = [
     "FakePlatformBackend",
@@ -28,6 +34,10 @@ __all__ = [
     "FixedTextCall",
     "FixedTextMeasurer",
     "HarnessCounters",
+    "NativeDiagnostics",
     "RecordingRendererBackend",
     "TestHarness",
+    "extension_version",
+    "native_diagnostics",
+    "package_version",
 ]
