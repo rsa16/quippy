@@ -1,29 +1,47 @@
-"""Rendering package interface: display lists, backend outcomes, and errors."""
+"""Rendering package interface: display lists, retained scenes, and backends."""
 
 from .backend import (
     DeviceLostError,
     PresentOutcome,
+    RendererBackend,
     RendererClosedError,
     RendererError,
+    RendererInfo,
     RendererInitError,
     RenderError,
     RendererUnavailableError,
     RenderOutcome,
 )
-from .display_list import DropShadow, Fill, GlyphRun, PaintState, UniformBorder
+from .composer import ReferenceComposer
+from .display_list import (
+    DropShadow,
+    Fill,
+    Fragment,
+    GlyphRun,
+    PaintState,
+    SceneEntry,
+    SceneUpdate,
+    UniformBorder,
+)
 
 __all__ = [
     "DeviceLostError",
     "DropShadow",
     "Fill",
+    "Fragment",
     "GlyphRun",
     "PaintState",
     "PresentOutcome",
+    "ReferenceComposer",
     "RenderError",
     "RenderOutcome",
+    "RendererBackend",
     "RendererClosedError",
     "RendererError",
+    "RendererInfo",
     "RendererInitError",
     "RendererUnavailableError",
+    "SceneEntry",
+    "SceneUpdate",
     "UniformBorder",
 ]

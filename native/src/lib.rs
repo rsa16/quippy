@@ -1,6 +1,7 @@
-//! Private PyO3 boundary for the Quippy native text engine.
+//! Private PyO3 boundary for the Quippy native text engine and renderer.
 
 mod engine;
+mod renderer;
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -597,6 +598,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyNativeTextEngine>()?;
     module.add_class::<PyShapedParagraph>()?;
     module.add_class::<PyTextCacheStats>()?;
+    module.add_class::<renderer::PyNativeImageStore>()?;
+    module.add_class::<renderer::PyNativeRenderer>()?;
 
     let backend = py.import("quippy.rendering.backend")?;
     for name in EXCEPTION_NAMES {

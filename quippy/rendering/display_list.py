@@ -5,6 +5,10 @@ reads that list and draws the frame. ``Fill``, ``UniformBorder``, and
 ``DropShadow`` describe the surface shape primitives, which renderers and tests
 can inspect directly.
 
+``SceneUpdate`` lets a renderer keep fragments between frames. Each
+``Fragment`` holds drawing commands and child entries; a ``SceneEntry`` places a
+fragment in the frame.
+
 Usage:
     from quippy.geometry import Rect
     from quippy.rendering import Fill
@@ -16,7 +20,7 @@ Usage:
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, ClassVar
 
 from .._internal import finite, non_negative
 from ..geometry import Offset, Rect
@@ -235,6 +239,8 @@ class Fill:
     The renderer applies clipping and opacity.
     """
 
+    kind: ClassVar[str] = "fill"
+
     rect: Rect
     radius: float = 0.0
     color: Color = _OPAQUE_BLACK
@@ -342,3 +348,71 @@ class DropShadow:
         object.__setattr__(self, "blur", blur)
         object.__setattr__(self, "opacity", opacity)
         object.__setattr__(self, "transform", transform)
+
+
+def _fragment_id(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("fragment id must be an int")
+    if not 0 <= value < 2**64:
+        raise ValueError("fragment id must be in [0, 2**64)")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class SceneEntry:
+    """Adds a fragment to its parent frame, applying this entry's paint state and offset."""
+
+    kind: ClassVar[str] = "scene_entry"
+
+    fragment_id: int
+    state: PaintState = field(default_factory=PaintState)
+    offset: Offset = field(default_factory=Offset)
+
+    def __post_init__(self) -> None:
+        _fragment_id(self.fragment_id)
+        if not isinstance(self.state, PaintState):
+            raise TypeError("scene entry state must be a PaintState")
+        if not isinstance(self.offset, Offset):
+            raise TypeError("scene entry offset must be an Offset")
+
+
+@dataclass(frozen=True, slots=True)
+class Fragment:
+    """The drawing commands and child entries for one fragment, in draw order."""
+
+    fragment_id: int
+    items: tuple[Fill | UniformBorder | DropShadow | GlyphRun | SceneEntry, ...] = ()
+
+    def __post_init__(self) -> None:
+        _fragment_id(self.fragment_id)
+        if not isinstance(self.items, tuple):
+            raise TypeError("fragment items must be a tuple")
+        allowed = (Fill, UniformBorder, DropShadow, GlyphRun, SceneEntry)
+        if not all(isinstance(item, allowed) for item in self.items):
+            raise TypeError("fragment items must be paint commands or SceneEntry")
+
+
+@dataclass(frozen=True, slots=True)
+class SceneUpdate:
+    """Describes the fragments and top-level entry to draw in the next frame.
+
+    ``upserts`` adds or replaces stored fragments; ``drops`` removes them. Set
+    ``root`` to ``None`` for an empty frame. Each fragment may appear in at most
+    one entry, including the root.
+    """
+
+    root: SceneEntry | None
+    upserts: tuple[Fragment, ...] = ()
+    drops: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.root is not None and not isinstance(self.root, SceneEntry):
+            raise TypeError("scene root must be a SceneEntry or None")
+        if not isinstance(self.upserts, tuple) or not all(
+            isinstance(fragment, Fragment) for fragment in self.upserts
+        ):
+            raise TypeError("scene upserts must be a tuple of Fragment")
+        if not isinstance(self.drops, tuple):
+            raise TypeError("scene drops must be a tuple")
+        for fragment_id in self.drops:
+            _fragment_id(fragment_id)

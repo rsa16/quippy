@@ -22,9 +22,12 @@ from .fakes import (
 from .harness import HarnessCounters, TestHarness
 from .native import (
     NativeDiagnostics,
+    OffscreenRenderer,
     extension_version,
     native_diagnostics,
     package_version,
+    strict_vulkan_required,
+    vulkan_adapter_available,
 )
 
 __all__ = [
@@ -35,9 +38,12 @@ __all__ = [
     "FixedTextMeasurer",
     "HarnessCounters",
     "NativeDiagnostics",
+    "OffscreenRenderer",
     "RecordingRendererBackend",
     "TestHarness",
     "extension_version",
     "native_diagnostics",
     "package_version",
+    "strict_vulkan_required",
+    "vulkan_adapter_available",
 ]

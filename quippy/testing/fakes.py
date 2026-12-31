@@ -9,7 +9,14 @@ from typing import Any
 
 from ..geometry import BoxConstraints, Direction, Rect, Size
 from ..platform.events import CloseEvent, ResizeEvent, ScaleEvent
-from ..rendering import PresentOutcome, RenderOutcome
+from ..rendering import (
+    PresentOutcome,
+    ReferenceComposer,
+    RendererClosedError,
+    RenderError,
+    RenderOutcome,
+    SceneUpdate,
+)
 from ..style import Color, TextStyle
 from ..widgets.text import ParagraphOptions, TextAlign, TextOverflow
 
@@ -484,6 +491,8 @@ class RecordingRendererBackend:
     def __init__(self) -> None:
         self.lifecycle: list[str] = []
         self._display_lists: list[tuple[Any, ...]] = []
+        self._composer = ReferenceComposer()
+        self._poisoned = False
         self.frame_count = 0
         self.present_count = 0
         self.close_count = 0
@@ -513,18 +522,40 @@ class RecordingRendererBackend:
         self.resize_args.append({"width_px": width_px, "height_px": height_px, "scale": scale})
         self.lifecycle.append("resize")
 
+    def _require_usable(self) -> None:
+        if self.close_count or self._poisoned:
+            raise RendererClosedError("renderer is closed")
+
     def render(self, display_list: tuple[Any, ...]) -> RenderOutcome:
+        self._require_usable()
         commands = tuple(display_list)
         self._display_lists.append(commands)
         self.frame_count += 1
         self.lifecycle.append("render")
         return RenderOutcome.DRAWN
 
+    def update_scene(self, update: SceneUpdate) -> RenderOutcome:
+        """Apply ``update`` and record the logical display list it produces."""
+        self._require_usable()
+
+        try:
+            commands = self._composer.apply(update)
+        except RenderError:
+            self._poisoned = True
+            raise
+
+        self._display_lists.append(commands)
+        self.frame_count += 1
+        self.lifecycle.append("update_scene")
+        return RenderOutcome.DRAWN
+
     def present(self) -> PresentOutcome:
+        self._require_usable()
         self.present_count += 1
         self.lifecycle.append("present")
         return PresentOutcome.PRESENTED
 
     def close(self) -> None:
         self.close_count += 1
+        self._composer.clear()
         self.lifecycle.append("close")
