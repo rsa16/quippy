@@ -1,4 +1,4 @@
-"""Golden images of the shape and effect matrix, gated only under lavapipe.
+"""Golden images of shapes, effects and bundled-Inter text, gated only under lavapipe.
 
 Regenerate (inside the pinned Ubuntu 24.04 lavapipe container only):
     QUIPPY_REGEN_GOLDENS=1 QUIPPY_TEST_STRICT_VULKAN=1 pytest -m gpu tests/test_offscreen_golden.py
@@ -7,14 +7,17 @@ Regenerate (inside the pinned Ubuntu 24.04 lavapipe container only):
 import os
 import struct
 import zlib
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from quippy.geometry import Offset, Rect
-from quippy.rendering import DropShadow, Fill, UniformBorder
+from quippy.rendering import DropShadow, Fill, GlyphRun, UniformBorder
 from quippy.style import Color
 from quippy.testing import OffscreenRenderer
+from quippy.widgets import FontConfig, TextAlign, TextOverflow
 
 GOLDENS = Path(__file__).parent / "golden"
 WIDTH, HEIGHT = 64, 48
@@ -87,6 +90,28 @@ SCENES = {
 }
 
 
+TEXT_WIDTH, TEXT_HEIGHT = 128, 100
+PARAGRAPH = "Quippy draws shaped text with bundled Inter glyphs on every line."
+
+# Layout options and the paint state of each text golden.
+TEXT_SCENES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "text_wrapped": ({}, {}),
+    "text_centered": ({"align": TextAlign.CENTER}, {}),
+    "text_right": ({"align": TextAlign.END}, {}),
+    "text_ellipsis": ({"max_lines": 2}, {}),
+    "text_clipped": (
+        {"max_lines": 3, "overflow": TextOverflow.CLIP},
+        {"clip": Rect(6, 8, 90, 30)},
+    ),
+}
+
+
+def _text_commands(renderer: OffscreenRenderer, name: str) -> tuple[object, ...]:
+    layout, paint = TEXT_SCENES[name]
+    probe = renderer.text_engine.layout(PARAGRAPH, size=13.0, width=116.0, **layout)
+    return (GlyphRun(probe.paragraph, Offset(6, 4), BLACK, **paint),)
+
+
 def _chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
@@ -145,22 +170,39 @@ def test_golden_tolerance_rejects_each_kind_of_drift():
     assert not _within_tolerance(drifted(400, 2), expected)
 
 
-@pytest.mark.gpu
-@pytest.mark.parametrize("name", list(SCENES))
-def test_shape_golden(name):
+def _check_golden(
+    name: str,
+    width: int,
+    height: int,
+    commands: Callable[[OffscreenRenderer], tuple[object, ...]],
+) -> None:
+    """Compare the frame ``commands(renderer)`` draws with the stored golden."""
     golden = GOLDENS / f"{name}.png"
     background = Color.hex("#FAFAFA")
+    fonts = FontConfig(system_fonts=False)
 
-    with OffscreenRenderer(WIDTH, HEIGHT, background=background) as renderer:
+    with OffscreenRenderer(width, height, background=background, font_config=fonts) as renderer:
         if renderer.renderer_info.device_type != "software":
             pytest.skip("goldens are gated only under lavapipe")
-        renderer.render(SCENES[name])
+        renderer.render(commands(renderer))
         actual = renderer.readback_rgba()
 
     if os.environ.get("QUIPPY_REGEN_GOLDENS") == "1":
-        _write_png(golden, WIDTH, HEIGHT, actual)
+        _write_png(golden, width, height, actual)
         pytest.skip(f"regenerated {golden.name}")
 
-    width, height, expected = _read_png(golden)
-    assert (width, height) == (WIDTH, HEIGHT)
+    golden_width, golden_height, expected = _read_png(golden)
+    assert (golden_width, golden_height) == (width, height)
     assert _within_tolerance(actual, expected)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", list(SCENES))
+def test_shape_golden(name):
+    _check_golden(name, WIDTH, HEIGHT, lambda _: SCENES[name])
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", list(TEXT_SCENES))
+def test_text_golden(name):
+    _check_golden(name, TEXT_WIDTH, TEXT_HEIGHT, lambda renderer: _text_commands(renderer, name))

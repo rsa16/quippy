@@ -2,11 +2,12 @@
 
 import pytest
 
-from quippy.geometry import Offset, Rect
+from quippy.geometry import Offset, Rect, Size
 from quippy.rendering import (
     DropShadow,
     Fill,
     Fragment,
+    GlyphRun,
     PaintState,
     ReferenceComposer,
     RendererClosedError,
@@ -17,7 +18,7 @@ from quippy.rendering import (
     UniformBorder,
 )
 from quippy.style import Color
-from quippy.testing import RecordingRendererBackend
+from quippy.testing import FixedShapedParagraph, RecordingRendererBackend
 
 pytestmark = pytest.mark.harness
 
@@ -70,6 +71,35 @@ def test_composer_keeps_shape_kinds_in_tree_order_with_local_effect_values():
         DropShadow(Rect(4, 0, 10, 10), 2.0, Offset(1, 2), 3.0, BLUE, opacity=0.5),
         _fill(2),
     )
+
+
+def test_composer_keeps_glyph_runs_in_order_and_composes_their_origin():
+    paragraph = FixedShapedParagraph("x", Size(8, 16), (), "left")
+    run = GlyphRun(paragraph, Offset(1, 2), BLUE)
+    update = SceneUpdate(
+        SceneEntry(1),
+        upserts=(
+            Fragment(1, (_fill(0), SceneEntry(2, PaintState(opacity=0.5), Offset(10, 20)), run)),
+            Fragment(2, (run, _fill(1))),
+        ),
+    )
+
+    commands = ReferenceComposer().apply(update)
+
+    assert commands == (
+        _fill(0),
+        GlyphRun(paragraph, Offset(11, 22), BLUE, opacity=0.5),
+        Fill(Rect(11, 20, 10, 10), color=RED, opacity=0.5),
+        run,
+    )
+    assert commands[1].paragraph is paragraph
+
+
+def test_composer_rejects_a_glyph_origin_that_maps_out_of_range():
+    run = GlyphRun(object(), Offset(3e38, 0), transform=(10.0, 1.0, 0.0, 0.0))
+
+    with pytest.raises(RenderError):
+        ReferenceComposer().apply(SceneUpdate(SceneEntry(1), upserts=(Fragment(1, (run,)),)))
 
 
 def test_composer_composes_nested_entries_innermost_first():

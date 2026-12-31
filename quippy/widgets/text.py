@@ -90,11 +90,12 @@ class ShapedParagraph(Protocol):
     """A shaped paragraph that the painter can reuse without reshaping it."""
 
     @property
-    def size(self) -> Size: ...
+    def size(self) -> Size:
+        """The laid-out size.
 
-    @property
-    def line_box_height(self) -> float:
-        """The paragraph's visible height after clipping, before outer limits apply."""
+        A handle whose size is stretched by constraints may also provide
+        ``line_box_height``, which ``Text`` then clips to instead of the height.
+        """
         ...
 
 
@@ -159,9 +160,6 @@ class TextMeasurer(Protocol):
 class _NativeParagraph(Protocol):
     @property
     def size(self) -> tuple[float, float]: ...
-
-    @property
-    def line_box_height(self) -> float: ...
 
 
 class _NativeEngine(Protocol):
@@ -534,10 +532,16 @@ class Text(Leaf):
 
         if self.overflow is TextOverflow.CLIP and self.max_lines is not None:
             clip = rect
+            # See ``ShapedParagraph.size``.
             line_box_height = getattr(paragraph, "line_box_height", None)
 
-            if not isinstance(line_box_height, (int, float)) or isinstance(line_box_height, bool):
-                line_box_height = self.max_lines * style.font.size * style.font.line_height
+            if line_box_height is None:
+                size = _coerce_handle_size(getattr(paragraph, "size", None))
+
+                if size is None:
+                    raise TypeError("shaped paragraph must have a Size size")
+
+                line_box_height = size.height
 
             clip = Rect(
                 clip.x,

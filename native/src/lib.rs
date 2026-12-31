@@ -13,8 +13,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyTuple, PyType};
 
 use engine::{
-    CacheStats, Direction, Engine, EngineError, LayoutParams, ShapedParagraph, TextAlign,
-    TextOverflow,
+    CacheStats, Direction, Engine, EngineError, InspectedLine, LayoutParams, ShapedParagraph,
+    TextAlign, TextOverflow,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -267,16 +267,6 @@ impl PyShapedParagraph {
     fn size(&self) -> (f32, f32) {
         self.inner.size
     }
-
-    #[getter]
-    fn _engine_id(&self) -> u64 {
-        self.engine_id
-    }
-
-    #[getter]
-    fn line_box_height(&self) -> f32 {
-        self.inner.size.1
-    }
 }
 
 #[pyclass(name = "NativeTextEngine", frozen)]
@@ -302,11 +292,6 @@ impl PyNativeTextEngine {
             }
             Err(error) => Err(to_py_err(py, error)),
         }
-    }
-
-    #[getter]
-    fn _engine_id(&self) -> u64 {
-        self.engine_id
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -399,6 +384,33 @@ impl PyNativeTextEngine {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<f32> {
         self.intrinsic(py, args, kwargs, IntrinsicKind::MaxHeight)
+    }
+
+    /// Line and glyph diagnostics, wrapped by `quippy.testing`.
+    fn _inspect(
+        &self,
+        py: Python<'_>,
+        paragraph: &PyShapedParagraph,
+    ) -> PyResult<Vec<InspectedLine>> {
+        if paragraph.engine_id != self.engine_id {
+            return Err(PyValueError::new_err(
+                "paragraph belongs to a different text engine",
+            ));
+        }
+
+        let paragraph = Arc::clone(&paragraph.inner);
+        let result = py.detach(|| {
+            catch_engine(|| {
+                let mut engine = self.inner.lock().map_err(|_| {
+                    EngineError::Panic("native text engine lock is poisoned".into())
+                })?;
+                Ok(engine.inspect(&paragraph))
+            })
+        });
+        match result {
+            Ok(lines) => Ok(lines),
+            Err(error) => Err(to_py_err(py, error)),
+        }
     }
 
     fn cache_stats(&self, py: Python<'_>) -> PyResult<PyTextCacheStats> {

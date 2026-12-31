@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from ..geometry import Direction
 from ..rendering import (
     PresentOutcome,
     RendererInfo,
@@ -15,7 +16,7 @@ from ..rendering import (
     SceneUpdate,
 )
 from ..style import Color
-from ..widgets import FontConfig
+from ..widgets import DEFAULT_FONT_FAMILY, FontConfig, TextAlign, TextOverflow
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,97 @@ def native_diagnostics() -> NativeDiagnostics:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class GlyphProbe:
+    """One shaped glyph. ``glyph_id`` 0 is tofu; ``color`` is the color atlas lane."""
+
+    glyph_id: int
+    x: float
+    width: float
+    family: str
+    rtl: bool
+    color: bool
+
+
+@dataclass(frozen=True, slots=True)
+class LineProbe:
+    """One laid-out line in logical pixels, with its glyphs in visual order."""
+
+    text: str
+    x: float
+    y: float
+    width: float
+    height: float
+    baseline: float
+    rtl: bool
+    glyphs: tuple[GlyphProbe, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ParagraphProbe:
+    """A shaped paragraph to draw, with the layout behind it."""
+
+    paragraph: Any
+    lines: tuple[LineProbe, ...]
+
+    @property
+    def size(self) -> tuple[float, float]:
+        size: tuple[float, float] = self.paragraph.size
+        return size
+
+
+class TextEngineProbe:
+    """Lay out text with a renderer's own engine and inspect the result."""
+
+    def __init__(self, engine: Any) -> None:
+        self._engine = engine
+
+    def layout(
+        self,
+        text: str,
+        *,
+        width: float | None = None,
+        family: str = DEFAULT_FONT_FAMILY,
+        size: float = 14.0,
+        weight: int = 400,
+        italic: bool = False,
+        line_height: float = 1.4,
+        letter_spacing: float = 0.0,
+        align: TextAlign = TextAlign.START,
+        wrap: bool = True,
+        max_lines: int | None = None,
+        overflow: TextOverflow = TextOverflow.ELLIPSIS,
+        direction: Direction = Direction.LTR,
+    ) -> ParagraphProbe:
+        """Shape ``text``; the paragraph can be drawn by this renderer only."""
+        paragraph = self._engine.layout(
+            text,
+            family,
+            size,
+            weight,
+            italic,
+            line_height,
+            letter_spacing,
+            align,
+            wrap,
+            max_lines,
+            overflow,
+            direction,
+            width,
+        )
+        lines = tuple(
+            LineProbe(
+                text, x, y, width, height, baseline, rtl, tuple(GlyphProbe(*g) for g in glyphs)
+            )
+            for text, x, y, width, height, baseline, rtl, glyphs in self._engine._inspect(paragraph)
+        )
+        return ParagraphProbe(paragraph, lines)
+
+    def cache_stats(self) -> Any:
+        """The shaped-paragraph cache statistics."""
+        return self._engine.cache_stats()
+
+
 class OffscreenRenderer:
     """A real Vulkan renderer drawing into memory, with its own text engine.
 
@@ -82,12 +174,14 @@ class OffscreenRenderer:
             raise TypeError("background must be a Color")
 
         native = importlib.import_module("quippy._native")
+        engine = native.NativeTextEngine(fonts.system_fonts, fonts.files)
+        self._text_engine = TextEngineProbe(engine)
         self._renderer: Any = native.NativeRenderer.offscreen(
             width,
             height,
             scale,
             (color.r, color.g, color.b, color.a),
-            native.NativeTextEngine(fonts.system_fonts, fonts.files),
+            engine,
             native.NativeImageStore(),
         )
 
@@ -96,6 +190,11 @@ class OffscreenRenderer:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
+
+    @property
+    def text_engine(self) -> TextEngineProbe:
+        """Layout probes on the engine whose paragraphs this renderer draws."""
+        return self._text_engine
 
     @property
     def renderer_info(self) -> RendererInfo:

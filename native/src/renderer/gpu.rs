@@ -1,18 +1,34 @@
-//! Offscreen Vulkan target: clear, instanced shapes and RGBA8 readback.
+//! Offscreen Vulkan target: clear, interleaved shapes and text, RGBA8 readback.
 
 use std::future::Future;
+use std::ops::Range;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
 use super::batch::{instances, linear, Instance};
-use super::scene::{Cache, Shape, Update};
+use super::scene::{Cache, Command, Glyphs, Shape, Update};
 use super::session::{reserved, Failure, Resource};
+use super::text::{Text, TextDraw, MAX_ATLAS_DIMENSION};
+use crate::engine::Engine;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const UNAVAILABLE: &str = "no usable Vulkan adapter: Quippy needs the Vulkan loader (libvulkan1) \
     and a Vulkan driver ICD (a GPU driver, or lavapipe from mesa-vulkan-drivers); \
     there is no CPU or GL fallback";
+
+/// A frame's draws in paint order.
+#[derive(Default)]
+struct Frame {
+    instances: Vec<u8>,
+    batches: Vec<Batch>,
+}
+
+enum Batch {
+    /// Instance indices of consecutive shapes.
+    Shapes(Range<u32>),
+    Text(TextDraw),
+}
 
 struct Target {
     texture: wgpu::Texture,
@@ -25,6 +41,7 @@ pub struct Offscreen {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
+    text: Text,
     /// `None` when either extent is zero.
     target: Option<Target>,
     scale: f32,
@@ -52,6 +69,7 @@ impl Resource for Offscreen {
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut context = Context::from_waker(Waker::noop());
     let mut future = pin!(future);
+
     loop {
         if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
             return output;
@@ -111,7 +129,33 @@ impl Offscreen {
         height: u32,
         scale: f32,
         background: [f32; 4],
+        engine: Arc<Mutex<Engine>>,
     ) -> Result<(Self, AdapterSummary), Failure> {
+        Self::with_max_dimension(
+            width,
+            height,
+            scale,
+            background,
+            engine,
+            MAX_ATLAS_DIMENSION,
+        )
+    }
+
+    /// `max_dimension` caps the side of every texture, and so of glyph atlases.
+    fn with_max_dimension(
+        width: u32,
+        height: u32,
+        scale: f32,
+        background: [f32; 4],
+        engine: Arc<Mutex<Engine>>,
+        max_dimension: u32,
+    ) -> Result<(Self, AdapterSummary), Failure> {
+        if width.max(height) > max_dimension {
+            return Err(Failure::Init(format!(
+                "render target {width}x{height} exceeds {max_dimension} px per side"
+            )));
+        }
+
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = wgpu::Backends::VULKAN;
         let instance = wgpu::Instance::new(descriptor);
@@ -120,9 +164,15 @@ impl Offscreen {
             ..Default::default()
         }))
         .map_err(|error| Failure::Unavailable(format!("{UNAVAILABLE} ({error})")))?;
+
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("quippy"),
-            required_limits: adapter.limits(),
+            required_limits: {
+                let mut limits = adapter.limits();
+                limits.max_texture_dimension_2d =
+                    limits.max_texture_dimension_2d.min(max_dimension);
+                limits
+            },
             ..Default::default()
         }))
         .map_err(|error| Failure::Init(format!("failed to create the Vulkan device: {error}")))?;
@@ -137,6 +187,7 @@ impl Offscreen {
         });
 
         let pipeline = create_pipeline(&device);
+        let text = Text::new(&device, &queue, FORMAT, engine);
 
         let target = (width > 0 && height > 0).then(|| Target {
             texture: device.create_texture(&wgpu::TextureDescriptor {
@@ -171,6 +222,7 @@ impl Offscreen {
             device,
             queue,
             pipeline,
+            text,
             target,
             scale,
             // The target is opaque, so the background's alpha does not apply.
@@ -192,42 +244,111 @@ impl Offscreen {
         Ok((offscreen, summary))
     }
 
-    /// Draw `shapes`. Returns false when there is no area to draw into.
-    pub fn render(&mut self, shapes: &[Shape]) -> Result<bool, Failure> {
-        for shape in shapes {
-            shape.validate().map_err(Failure::Render)?;
+    /// Draw `commands`. Returns false when there is no area to draw into.
+    pub fn render(&mut self, commands: &[Command]) -> Result<bool, Failure> {
+        for command in commands {
+            command.validate().map_err(Failure::Render)?;
         }
 
-        let instances = self.encode(shapes)?;
+        let frame = self.encode(commands)?;
 
-        Ok(self.draw(&instances))
+        self.draw(&frame)
     }
 
     /// Apply one retained transaction, then draw the frame it describes.
     pub fn update(&mut self, update: Update) -> Result<bool, Failure> {
-        let (cache, shapes) = self.cache.prepare(update).map_err(Failure::Render)?;
-        let instances = self.encode(&shapes)?;
+        let (cache, commands) = self.cache.prepare(update).map_err(Failure::Render)?;
+        let frame = self.encode(&commands)?;
 
         self.cache = cache;
-        Ok(self.draw(&instances))
+        self.draw(&frame)
     }
 
-    fn encode(&self, shapes: &[Shape]) -> Result<Vec<u8>, Failure> {
-        match &self.target {
-            Some(target) => instances(
-                shapes,
-                self.scale,
-                target.width as f32,
-                target.height as f32,
-            ),
-            None => Ok(Vec::new()),
-        }
+    /// Release atlas glyphs that recent frames did not use.
+    pub fn trim(&mut self) {
+        self.text.trim();
     }
 
-    fn draw(&mut self, instances: &[u8]) -> bool {
+    /// Pack shapes into instances and rasterize glyphs, keeping paint order.
+    fn encode(&mut self, commands: &[Command]) -> Result<Frame, Failure> {
+        let mut frame = Frame::default();
         let Some(target) = &self.target else {
-            return false;
+            return Ok(frame);
         };
+        let size = (target.width, target.height);
+        self.text.begin_frame();
+
+        let same_kind = |a: &Command, b: &Command| {
+            matches!(a, Command::Shape(_)) == matches!(b, Command::Shape(_))
+        };
+
+        for run in commands.chunk_by(same_kind) {
+            match run[0] {
+                Command::Shape(_) => self.encode_shapes(run, size, &mut frame)?,
+                Command::Glyphs(_) => self.encode_glyphs(run, size, &mut frame)?,
+            }
+        }
+
+        Ok(frame)
+    }
+
+    /// Append the batch for a run of shape commands.
+    fn encode_shapes(
+        &self,
+        run: &[Command],
+        (width, height): (u32, u32),
+        frame: &mut Frame,
+    ) -> Result<(), Failure> {
+        let shapes: Vec<Shape> = run
+            .iter()
+            .filter_map(|command| match command {
+                Command::Shape(shape) => Some(*shape),
+                Command::Glyphs(_) => None,
+            })
+            .collect();
+        let first = (frame.instances.len() / Instance::BYTES) as u32;
+        let bytes = instances(&shapes, self.scale, width as f32, height as f32)?;
+        frame.instances.extend(bytes);
+        let end = (frame.instances.len() / Instance::BYTES) as u32;
+        frame.batches.push(Batch::Shapes(first..end));
+
+        Ok(())
+    }
+
+    /// Append the draws for a run of glyph commands.
+    fn encode_glyphs(
+        &mut self,
+        run: &[Command],
+        size: (u32, u32),
+        frame: &mut Frame,
+    ) -> Result<(), Failure> {
+        let glyphs: Vec<&Glyphs> = run
+            .iter()
+            .filter_map(|command| match command {
+                Command::Glyphs(glyphs) => Some(glyphs),
+                Command::Shape(_) => None,
+            })
+            .collect();
+        let mut draws = Vec::new();
+        self.text.prepare(
+            &self.device,
+            &self.queue,
+            &glyphs,
+            self.scale,
+            size,
+            &mut draws,
+        )?;
+        frame.batches.extend(draws.into_iter().map(Batch::Text));
+
+        Ok(())
+    }
+
+    fn draw(&mut self, frame: &Frame) -> Result<bool, Failure> {
+        let Some(target) = &self.target else {
+            return Ok(false);
+        };
+
+        let instances = &frame.instances;
 
         let buffer = (!instances.is_empty()).then(|| {
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -242,6 +363,7 @@ impl Offscreen {
 
         let view = target.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.text.encode_layers(&mut encoder)?;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("quippy frame"),
@@ -260,16 +382,23 @@ impl Offscreen {
                 multiview_mask: None,
             });
 
-            if let Some(buffer) = &buffer {
-                pass.set_pipeline(&self.pipeline);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..4, 0..(instances.len() / Instance::BYTES) as u32);
+            for batch in &frame.batches {
+                match (batch, &buffer) {
+                    (Batch::Shapes(range), Some(buffer)) => {
+                        pass.set_pipeline(&self.pipeline);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(0..4, range.clone());
+                    }
+                    // Every shape in the frame was invisible.
+                    (Batch::Shapes(_), None) => {}
+                    (Batch::Text(draw), _) => self.text.draw(*draw, &mut pass)?,
+                }
             }
         }
 
         self.queue.submit([encoder.finish()]);
         self.drawn = true;
-        true
+        Ok(true)
     }
 
     /// The last drawn frame as tightly packed, top-left origin RGBA8.
@@ -336,13 +465,17 @@ impl Offscreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{params, LayoutParams};
+    use crate::renderer::scene::{PaintState, Transform};
     use crate::renderer::session::Session;
 
     /// Without an adapter the test is skipped, unless strict mode requires one.
     fn offscreen(width: u32) -> Option<Session<Offscreen>> {
         let strict = std::env::var("QUIPPY_TEST_STRICT_VULKAN").is_ok_and(|value| value == "1");
 
-        match Offscreen::new(width, 1, 1.0, [0.0; 4]) {
+        let engine = Arc::new(Mutex::new(Engine::new(false, &[]).expect("engine")));
+
+        match Offscreen::new(width, 1, 1.0, [0.0; 4], engine) {
             Ok((offscreen, _)) => Some(Session::new(offscreen)),
             Err(Failure::Unavailable(message)) if !strict => {
                 eprintln!("skipped: {message}");
@@ -370,5 +503,85 @@ mod tests {
 
         assert!(matches!(result, Err(Failure::Render(_))), "{result:?}");
         assert_eq!(session.run(|_| Ok(())), Err(Failure::Closed));
+    }
+
+    /// A renderer whose textures, and so glyph atlases, stop at 512 px, with a
+    /// paragraph of `text` in 120 px glyphs for each of `texts`.
+    fn small_atlas<const N: usize>(texts: [&str; N]) -> Option<(Offscreen, [Command; N])> {
+        let strict = std::env::var("QUIPPY_TEST_STRICT_VULKAN").is_ok_and(|value| value == "1");
+
+        let mut engine = Engine::new(false, &[]).expect("engine");
+        let commands = texts.map(|text| {
+            let paragraph = engine
+                .layout(LayoutParams {
+                    size: 120.0.into(),
+                    line_height: 1.0.into(),
+                    width: Some(500.0.into()),
+                    ..params(text)
+                })
+                .expect("layout");
+
+            Command::Glyphs(Glyphs {
+                paragraph,
+                origin: (0.0, 0.0),
+                color: [0.0, 0.0, 0.0, 1.0],
+                state: PaintState {
+                    clip: None,
+                    opacity: 1.0,
+                    transform: Transform {
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        translate_x: 0.0,
+                        translate_y: 0.0,
+                    },
+                },
+            })
+        });
+        let engine = Arc::new(Mutex::new(engine));
+
+        match Offscreen::with_max_dimension(512, 512, 1.0, [1.0; 4], engine, 512) {
+            Ok((offscreen, _)) => Some((offscreen, commands)),
+            Err(Failure::Unavailable(message)) if !strict => {
+                eprintln!("skipped: {message}");
+                None
+            }
+            Err(failure) => panic!("{failure:?}"),
+        }
+    }
+
+    // Each set of glyphs fits a 512 px atlas; both together do not.
+    const FIRST: &str = "ABCDEFGHIJKLMNOPQR";
+    const SECOND: &str = "abdefghkmnpqsuwy234";
+
+    #[test]
+    fn atlases_grow_from_their_initial_size_and_keep_drawn_glyphs() {
+        let Some((mut offscreen, [first])) = small_atlas([FIRST]) else {
+            return;
+        };
+        let first = std::slice::from_ref(&first);
+
+        assert_eq!(offscreen.render(first), Ok(true));
+        let drawn = offscreen.readback().expect("readback");
+        assert!(drawn.contains(&0));
+        assert_eq!(offscreen.render(first), Ok(true));
+        assert_eq!(offscreen.readback().expect("readback"), drawn);
+    }
+
+    #[test]
+    fn a_full_atlas_is_an_error_until_trim_releases_unused_glyphs() {
+        let Some((mut offscreen, [first, second])) = small_atlas([FIRST, SECOND]) else {
+            return;
+        };
+        let (first, second) = ([first], [second]);
+
+        offscreen.render(&first).expect("first set");
+        let full = offscreen.render(&second);
+        assert!(
+            matches!(&full, Err(Failure::Render(message)) if message.contains("atlas")),
+            "{full:?}"
+        );
+
+        offscreen.trim();
+        assert_eq!(offscreen.render(&second), Ok(true));
     }
 }

@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use cosmic_text::{
-    fontdb, Align, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Fallback, Family, FontSystem,
-    Metrics, PlatformFallback, Shaping, Style, Weight, Wrap,
+    fontdb, Align, Attrs, Buffer, CacheKeyFlags, Ellipsize, EllipsizeHeightLimit, Fallback, Family,
+    FontSystem, LayoutGlyph, Metrics, PlatformFallback, Shaping, Style, SwashCache, SwashContent,
+    Weight, Wrap,
 };
 use lru::LruCache;
 use unicode_script::Script;
@@ -175,8 +176,6 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-// Retained for renderer line-box diagnostics and glyph paint (ticket 14).
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct LineBox {
     pub text: String,
@@ -185,12 +184,9 @@ pub struct LineBox {
     pub width: f32,
     pub height: f32,
     pub baseline: f32,
-    pub glyph_count: usize,
     pub rtl: bool,
 }
 
-// The shaped buffer and source params are reused by glyph paint after layout.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub struct ShapedParagraph {
     pub buffer: Buffer,
@@ -207,6 +203,26 @@ pub struct CacheStats {
     pub size: usize,
     pub capacity: usize,
 }
+
+/// Font size used to ask whether a glyph is colored, which does not depend on
+/// size. Rasterizing at the laid-out size could exhaust memory.
+const COLOR_PROBE_SIZE: f32 = 16.0;
+
+/// Whether `glyph` rasterizes as a color image rather than a mask.
+pub fn is_color_glyph(swash: &mut SwashCache, fonts: &mut FontSystem, glyph: &LayoutGlyph) -> bool {
+    let mut key = glyph.physical((0.0, 0.0), 1.0).cache_key;
+    key.font_size_bits = COLOR_PROBE_SIZE.to_bits();
+
+    swash
+        .get_image_uncached(fonts, key)
+        .is_some_and(|image| image.content == SwashContent::Color)
+}
+
+/// `(glyph_id, x, width, family, rtl, color)`.
+pub type InspectedGlyph = (u16, f32, f32, String, bool, bool);
+
+/// `(text, x, y, width, height, baseline, rtl, glyphs)`.
+pub type InspectedLine = (String, f32, f32, f32, f32, f32, bool, Vec<InspectedGlyph>);
 
 #[derive(Debug)]
 pub struct Engine {
@@ -377,6 +393,11 @@ impl Engine {
         self.id
     }
 
+    /// The fonts that shaped this engine's paragraphs, for rasterizing them.
+    pub fn font_system_mut(&mut self) -> &mut FontSystem {
+        &mut self.font_system
+    }
+
     #[allow(dead_code)] // Lazy-discovery probe used by tests.
     pub fn system_fonts_loaded(&self) -> bool {
         self.system_fonts_loaded
@@ -390,6 +411,52 @@ impl Engine {
             size: self.cache.len(),
             capacity: CACHE_CAPACITY,
         }
+    }
+
+    /// Describe the lines and glyphs of a paragraph this engine shaped.
+    pub fn inspect(&mut self, paragraph: &ShapedParagraph) -> Vec<InspectedLine> {
+        let mut swash = SwashCache::new();
+        let mut runs = paragraph.buffer.layout_runs();
+        let mut lines = Vec::with_capacity(paragraph.lines.len());
+
+        for line in &paragraph.lines {
+            let glyphs = runs.next().map_or_else(Vec::new, |run| {
+                run.glyphs
+                    .iter()
+                    .map(|glyph| {
+                        let color = is_color_glyph(&mut swash, &mut self.font_system, glyph);
+                        let family = self
+                            .font_system
+                            .db()
+                            .face(glyph.font_id)
+                            .and_then(|face| face.families.first())
+                            .map_or_else(String::new, |(name, _)| name.clone());
+
+                        (
+                            glyph.glyph_id,
+                            glyph.x,
+                            glyph.w,
+                            family,
+                            glyph.level.is_rtl(),
+                            color,
+                        )
+                    })
+                    .collect()
+            });
+
+            lines.push((
+                line.text.clone(),
+                line.x,
+                line.y,
+                line.width,
+                line.height,
+                line.baseline,
+                line.rtl,
+                glyphs,
+            ));
+        }
+
+        lines
     }
 
     fn clear_cache(&mut self) {
@@ -742,6 +809,7 @@ fn shape_once(
     }
 
     let attrs = Attrs::new()
+        .cache_key_flags(CacheKeyFlags::DISABLE_HINTING)
         .family(Family::Name(family))
         .weight(Weight(params.weight))
         .style(if params.italic {
@@ -791,7 +859,6 @@ fn shape_once(
             width: run.line_w,
             height: run.line_height,
             baseline: run.line_y,
-            glyph_count: run.glyphs.len(),
             rtl: run.rtl,
         });
     }
@@ -804,7 +871,6 @@ fn shape_once(
             width: 0.0,
             height: metrics.line_height,
             baseline: metrics.line_height,
-            glyph_count: 0,
             rtl: false,
         });
     }
@@ -834,27 +900,29 @@ fn shape_once(
     })
 }
 
+/// The default `Text` paragraph, unbounded, for tests to adjust.
+#[cfg(test)]
+pub fn params(text: &str) -> LayoutParams {
+    LayoutParams {
+        text: text.to_string(),
+        family: DEFAULT_FONT_FAMILY.to_string(),
+        size: 14.0.into(),
+        weight: 400,
+        italic: false,
+        line_height: 1.4.into(),
+        letter_spacing: 0.0.into(),
+        align: TextAlign::Start,
+        wrap: true,
+        max_lines: None,
+        overflow: TextOverflow::Ellipsis,
+        direction: Direction::Ltr,
+        width: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn params(text: &str) -> LayoutParams {
-        LayoutParams {
-            text: text.to_string(),
-            family: DEFAULT_FONT_FAMILY.to_string(),
-            size: 14.0.into(),
-            weight: 400,
-            italic: false,
-            line_height: 1.4.into(),
-            letter_spacing: 0.0.into(),
-            align: TextAlign::Start,
-            wrap: true,
-            max_lines: None,
-            overflow: TextOverflow::Ellipsis,
-            direction: Direction::Ltr,
-            width: None,
-        }
-    }
 
     fn engine() -> Engine {
         Engine::new(false, &[]).expect("engine")
@@ -1186,5 +1254,18 @@ mod tests {
         let mut disabled = Engine::new(false, &[]).expect("disabled engine");
         disabled.layout(params("\u{10ffff}")).expect("tofu");
         assert!(!disabled.system_fonts_loaded());
+    }
+
+    #[test]
+    fn glyphs_are_shaped_with_hinting_off() {
+        let mut engine = engine();
+        let shaped = engine.layout(params("hello")).expect("layout");
+
+        assert!(shaped
+            .buffer
+            .layout_runs()
+            .all(|run| run.glyphs.iter().all(|glyph| glyph
+                .cache_key_flags
+                .contains(CacheKeyFlags::DISABLE_HINTING))));
     }
 }

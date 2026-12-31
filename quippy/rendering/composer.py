@@ -102,6 +102,7 @@ def _check_command(command: Any) -> None:
     origin = getattr(command, "origin", None)
     if origin is not None:
         _check_point(origin.x, origin.y)
+        _check_point(scale_x * origin.x + translate_x, scale_y * origin.y + translate_y)
 
     if isinstance(command, UniformBorder) and _narrowed(command.width) <= 0.0:
         raise RenderError("border width must stay positive in the native renderer")

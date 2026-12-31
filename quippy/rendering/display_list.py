@@ -298,6 +298,8 @@ class UniformBorder:
 class GlyphRun:
     """A shaped paragraph of text drawn at a local position with a chosen color."""
 
+    kind: ClassVar[str] = "glyph_run"
+
     paragraph: Any
     origin: Offset = field(default_factory=Offset)
     color: Color = _OPAQUE_BLACK

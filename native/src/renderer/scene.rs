@@ -4,6 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::engine::ShapedParagraph;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -179,6 +181,54 @@ impl Shape {
     }
 }
 
+/// A shaped paragraph drawn at a local position.
+#[derive(Clone, Debug)]
+pub struct Glyphs {
+    pub paragraph: Arc<ShapedParagraph>,
+    pub origin: (f32, f32),
+    /// sRGB `[r, g, b, a]`.
+    pub color: [f32; 4],
+    pub state: PaintState,
+}
+
+impl Glyphs {
+    fn validate(&self) -> Result<(), String> {
+        let (x, y) = self.origin;
+        finite(&[x, y], "origin")?;
+
+        for channel in self.color {
+            unit(channel, "color")?;
+        }
+
+        self.state.validate()?;
+
+        let transform = self.state.transform;
+        finite(
+            &[
+                transform.scale_x * x + transform.translate_x,
+                transform.scale_y * y + transform.translate_y,
+            ],
+            "transformed origin",
+        )
+    }
+}
+
+/// One thing to paint.
+#[derive(Clone, Debug)]
+pub enum Command {
+    Shape(Shape),
+    Glyphs(Glyphs),
+}
+
+impl Command {
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::Shape(shape) => shape.validate(),
+            Self::Glyphs(glyphs) => glyphs.validate(),
+        }
+    }
+}
+
 /// Places a fragment in its parent frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
@@ -195,12 +245,35 @@ impl Entry {
     }
 
     /// Express a command from this entry's fragment in the parent frame.
-    fn place(&self, shape: Shape) -> Shape {
+    fn place(&self, command: Command) -> Command {
+        let (dx, dy) = self.offset;
+
+        match command {
+            Command::Shape(shape) => Command::Shape(Shape {
+                rect: Rect {
+                    x: shape.rect.x + dx,
+                    y: shape.rect.y + dy,
+                    ..shape.rect
+                },
+                state: self.compose(shape.state),
+                ..shape
+            }),
+
+            Command::Glyphs(glyphs) => Command::Glyphs(Glyphs {
+                origin: (glyphs.origin.0 + dx, glyphs.origin.1 + dy),
+                state: self.compose(glyphs.state),
+                ..glyphs
+            }),
+        }
+    }
+
+    /// The paint state a command with `state` has in the parent frame.
+    fn compose(&self, state: PaintState) -> PaintState {
         let (dx, dy) = self.offset;
         let outer = self.state.transform;
-        let inner = shape.state.transform;
+        let inner = state.transform;
 
-        let clip = match shape.state.clip {
+        let clip = match state.clip {
             None => self.state.clip,
             Some(clip) => {
                 let mapped = outer.map(&Rect {
@@ -215,32 +288,24 @@ impl Entry {
             }
         };
 
-        Shape {
-            rect: Rect {
-                x: shape.rect.x + dx,
-                y: shape.rect.y + dy,
-                ..shape.rect
+        PaintState {
+            clip,
+            opacity: self.state.opacity * state.opacity,
+            transform: Transform {
+                scale_x: outer.scale_x * inner.scale_x,
+                scale_y: outer.scale_y * inner.scale_y,
+                translate_x: outer.scale_x * (inner.translate_x + dx - inner.scale_x * dx)
+                    + outer.translate_x,
+                translate_y: outer.scale_y * (inner.translate_y + dy - inner.scale_y * dy)
+                    + outer.translate_y,
             },
-            state: PaintState {
-                clip,
-                opacity: self.state.opacity * shape.state.opacity,
-                transform: Transform {
-                    scale_x: outer.scale_x * inner.scale_x,
-                    scale_y: outer.scale_y * inner.scale_y,
-                    translate_x: outer.scale_x * (inner.translate_x + dx - inner.scale_x * dx)
-                        + outer.translate_x,
-                    translate_y: outer.scale_y * (inner.translate_y + dy - inner.scale_y * dy)
-                        + outer.translate_y,
-                },
-            },
-            ..shape
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Item {
-    Shape(Shape),
+    Command(Command),
     Entry(Entry),
 }
 
@@ -266,15 +331,15 @@ pub struct Cache {
 
 impl Cache {
     /// Validate `update` and return the cache it produces with that frame's
-    /// flattened shapes.
-    pub fn prepare(&self, update: Update) -> Result<(Cache, Vec<Shape>), String> {
+    /// flattened commands.
+    pub fn prepare(&self, update: Update) -> Result<(Cache, Vec<Command>), String> {
         let next = self.updated(update.upserts, &update.drops)?;
 
         next.check_references(update.root.as_ref())?;
 
-        let shapes = next.flatten(update.root)?;
+        let commands = next.flatten(update.root)?;
 
-        Ok((next, shapes))
+        Ok((next, commands))
     }
 
     fn updated(&self, upserts: Vec<Fragment>, drops: &[u64]) -> Result<Cache, String> {
@@ -298,7 +363,7 @@ impl Cache {
 
             for item in &fragment.items {
                 match item {
-                    Item::Shape(shape) => shape.validate()?,
+                    Item::Command(command) => command.validate()?,
                     Item::Entry(entry) => entry.validate()?,
                 }
             }
@@ -319,7 +384,7 @@ impl Cache {
         let children = self.fragments.values().flat_map(|items| {
             items.iter().filter_map(|item| match item {
                 Item::Entry(entry) => Some(entry),
-                Item::Shape(_) => None,
+                Item::Command(_) => None,
             })
         });
         let mut referenced = HashSet::new();
@@ -340,8 +405,8 @@ impl Cache {
     }
 
     /// Walk the tree without recursion, so depth cannot overflow the stack.
-    fn flatten(&self, root: Option<Entry>) -> Result<Vec<Shape>, String> {
-        let mut shapes = Vec::new();
+    fn flatten(&self, root: Option<Entry>) -> Result<Vec<Command>, String> {
+        let mut commands = Vec::new();
         // Entries already opened, each with the index of its enclosing one.
         let mut opened: Vec<(Entry, Option<usize>)> = Vec::new();
         let mut pending: Vec<(Item, Option<usize>)> = root
@@ -355,27 +420,27 @@ impl Cache {
                     opened.push((entry, enclosing));
                     let index = Some(opened.len() - 1);
                     let children = &self.fragments[&entry.fragment_id];
-                    pending.extend(children.iter().rev().map(|child| (*child, index)));
+                    pending.extend(children.iter().rev().map(|child| (child.clone(), index)));
                 }
-                Item::Shape(mut shape) => {
+                Item::Command(mut command) => {
                     while let Some(index) = enclosing {
                         let (entry, parent) = opened[index];
-                        shape = entry.place(shape);
+                        command = entry.place(command);
                         enclosing = parent;
                     }
 
                     // Composition can overflow values that were valid on their own.
-                    shape.validate()?;
+                    command.validate()?;
 
-                    shapes
+                    commands
                         .try_reserve(1)
                         .map_err(|error| format!("out of memory: {error}"))?;
-                    shapes.push(shape);
+                    commands.push(command);
                 }
             }
         }
 
-        Ok(shapes)
+        Ok(commands)
     }
 }
 
@@ -433,6 +498,20 @@ mod tests {
         }
     }
 
+    fn item(shape: Shape) -> Item {
+        Item::Command(Command::Shape(shape))
+    }
+
+    fn shapes(commands: &[Command]) -> Vec<Shape> {
+        commands
+            .iter()
+            .map(|command| match command {
+                Command::Shape(shape) => *shape,
+                Command::Glyphs(_) => panic!("expected a shape"),
+            })
+            .collect()
+    }
+
     fn entry(fragment_id: u64) -> Entry {
         Entry {
             fragment_id,
@@ -456,7 +535,7 @@ mod tests {
     fn base() -> Cache {
         let upserts = vec![
             fragment(1, vec![Item::Entry(entry(2))]),
-            fragment(2, vec![Item::Shape(fill(0.0))]),
+            fragment(2, vec![item(fill(0.0))]),
         ];
         Cache::default()
             .prepare(update(upserts, vec![]))
@@ -474,21 +553,14 @@ mod tests {
             },
             offset: (100.0, 20.0),
         };
-        let items = vec![
-            Item::Shape(fill(0.0)),
-            Item::Entry(half),
-            Item::Shape(fill(2.0)),
-        ];
-        let upserts = vec![
-            fragment(1, items),
-            fragment(2, vec![Item::Shape(fill(1.0))]),
-        ];
+        let items = vec![item(fill(0.0)), Item::Entry(half), item(fill(2.0))];
+        let upserts = vec![fragment(1, items), fragment(2, vec![item(fill(1.0))])];
 
         let (_, fills) = Cache::default()
             .prepare(update(upserts, vec![]))
             .expect("scene");
 
-        let placed: Vec<_> = fills
+        let placed: Vec<_> = shapes(&fills)
             .iter()
             .map(|fill| (fill.rect.x, fill.rect.y, fill.state.opacity))
             .collect();
@@ -507,7 +579,7 @@ mod tests {
             update(vec![fragment(3, vec![]), fragment(3, vec![])], vec![]),
             update(vec![fragment(2, vec![])], vec![2]),
             update(vec![fragment(2, vec![Item::Entry(entry(1))])], vec![]),
-            update(vec![fragment(2, vec![Item::Shape(fill(f32::NAN))])], vec![]),
+            update(vec![fragment(2, vec![item(fill(f32::NAN))])], vec![]),
         ];
 
         for bad in invalid {
@@ -515,7 +587,7 @@ mod tests {
         }
 
         let (_, fills) = cache.prepare(update(vec![], vec![])).expect("still valid");
-        assert_eq!(fills, [fill(0.0)]);
+        assert_eq!(shapes(&fills), [fill(0.0)]);
     }
 
     #[test]
@@ -566,10 +638,10 @@ mod tests {
             offset: (10.0, 0.0),
         };
 
-        let placed = outer.place(Shape {
+        let placed = shapes(&[outer.place(Command::Shape(Shape {
             effect,
             ..fill(1.0)
-        });
+        }))])[0];
 
         assert_eq!(placed.effect, effect);
         assert_eq!(placed.rect.x, 11.0);
@@ -588,7 +660,7 @@ mod tests {
         };
         let upserts = vec![fragment(
             1,
-            vec![Item::Shape(Shape {
+            vec![item(Shape {
                 state: huge,
                 ..fill(0.0)
             })],
@@ -620,5 +692,32 @@ mod tests {
             .expect("deep scene");
 
         assert!(fills.is_empty());
+    }
+
+    #[test]
+    fn entries_shift_glyph_origins_and_compose_their_state() {
+        let mut engine = crate::engine::Engine::new(false, &[]).expect("engine");
+        let paragraph = engine.layout(crate::engine::params("a")).expect("layout");
+        let outer = Entry {
+            state: PaintState {
+                opacity: 0.5,
+                ..IDENTITY
+            },
+            offset: (10.0, 4.0),
+            ..entry(1)
+        };
+        let glyphs = Glyphs {
+            paragraph,
+            origin: (1.0, 2.0),
+            color: [0.0; 4],
+            state: IDENTITY,
+        };
+
+        let Command::Glyphs(placed) = outer.place(Command::Glyphs(glyphs)) else {
+            panic!("expected glyphs");
+        };
+
+        assert_eq!(placed.origin, (11.0, 6.0));
+        assert_eq!(placed.state.opacity, 0.5);
     }
 }

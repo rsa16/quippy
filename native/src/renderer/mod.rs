@@ -5,17 +5,19 @@ mod batch;
 mod gpu;
 mod scene;
 mod session;
+mod text;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use pyo3::exceptions::{PyException, PyMemoryError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyInt, PyTuple};
 
-use crate::engine::Engine;
-use crate::{extract_float, native_error, PyNativeTextEngine};
+use crate::{extract_float, native_error, PyNativeTextEngine, PyShapedParagraph};
 use gpu::Offscreen;
-use scene::{Effect, Entry, Fragment, Item, PaintState, Rect, Shape, Transform, Update};
+use scene::{
+    Command, Effect, Entry, Fragment, Glyphs, Item, PaintState, Rect, Shape, Transform, Update,
+};
 use session::{catching, reserved, Failure, Session};
 
 /// The app-scoped image cache. It has no contents until images are supported.
@@ -38,8 +40,9 @@ impl PyNativeImageStore {
 pub struct PyNativeRenderer {
     session: Session<Offscreen>,
     info: gpu::AdapterSummary,
+    /// The text engine whose paragraphs this renderer accepts.
+    engine_id: u64,
     // Shared so that Python wrapper lifetimes never control native ones.
-    _engine: Arc<Mutex<Engine>>,
     _images: Arc<()>,
 }
 
@@ -269,8 +272,30 @@ fn entry(object: &Bound<'_, PyAny>) -> Wire<Entry> {
     })
 }
 
-fn command(object: &Bound<'_, PyAny>) -> Wire<Shape> {
+fn glyphs(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Glyphs> {
+    let paragraph = field(object, "paragraph")?;
+    let paragraph = paragraph
+        .cast::<PyShapedParagraph>()
+        .map_err(|_| "glyph run paragraph must be a NativeShapedParagraph")?
+        .get();
+
+    if paragraph.engine_id != engine_id {
+        return Err("glyph run paragraph belongs to a different text engine".into());
+    }
+
+    let [x, y] = numbers(&field(object, "origin")?, ["x", "y"])?;
+
+    Ok(Glyphs {
+        paragraph: Arc::clone(&paragraph.inner),
+        origin: (x, y),
+        color: numbers(&field(object, "color")?, ["r", "g", "b", "a"])?,
+        state: paint_state(object)?,
+    })
+}
+
+fn command(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Command> {
     let effect = match kind(object)?.as_str() {
+        "glyph_run" => return glyphs(object, engine_id).map(Command::Glyphs),
         "fill" => Effect::Fill,
         "uniform_border" => Effect::Border {
             width: number(&field(object, "width")?, "width")?,
@@ -285,32 +310,36 @@ fn command(object: &Bound<'_, PyAny>) -> Wire<Shape> {
         other => return Err(format!("unsupported display-list command {other:?}").into()),
     };
 
-    shape(object, effect)
+    shape(object, effect).map(Command::Shape)
 }
 
-fn item(object: &Bound<'_, PyAny>) -> Wire<Item> {
+fn item(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Item> {
     if kind(object)? == "scene_entry" {
         entry(object).map(Item::Entry)
     } else {
-        command(object).map(Item::Shape)
+        command(object, engine_id).map(Item::Command)
     }
 }
 
-fn fragment(object: &Bound<'_, PyAny>) -> Wire<Fragment> {
+fn fragment(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Fragment> {
     let items = field(object, "items")?;
     Ok(Fragment {
         id: fragment_id(&field(object, "fragment_id")?)?,
-        items: copy_each(tuple(&items, "fragment items")?, item)?,
+        items: copy_each(tuple(&items, "fragment items")?, |value| {
+            item(value, engine_id)
+        })?,
     })
 }
 
-fn scene_update(object: &Bound<'_, PyAny>) -> Wire<Update> {
+fn scene_update(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Update> {
     let root = field(object, "root")?;
     let upserts = field(object, "upserts")?;
     let drops = field(object, "drops")?;
     Ok(Update {
         root: (!root.is_none()).then(|| entry(&root)).transpose()?,
-        upserts: copy_each(tuple(&upserts, "upserts")?, fragment)?,
+        upserts: copy_each(tuple(&upserts, "upserts")?, |value| {
+            fragment(value, engine_id)
+        })?,
         drops: copy_each(tuple(&drops, "drops")?, fragment_id)?,
     })
 }
@@ -355,9 +384,11 @@ impl PyNativeRenderer {
 
             let background = extract_background(background)?;
 
+            let engine_id = engine.engine_id;
+            let engine = Arc::clone(&engine.inner);
             let (offscreen, info) = py
                 .detach(|| {
-                    catching(|| Offscreen::new(width, height, scale, background))
+                    catching(|| Offscreen::new(width, height, scale, background, engine))
                         .unwrap_or_else(|message| Err(Failure::Init(message)))
                 })
                 .map_err(|failure| raise(py, failure))?;
@@ -365,7 +396,7 @@ impl PyNativeRenderer {
             Ok(Self {
                 info,
                 session: Session::new(offscreen),
-                _engine: Arc::clone(&engine.inner),
+                engine_id,
                 _images: Arc::clone(&images.inner),
             })
         })
@@ -395,10 +426,10 @@ impl PyNativeRenderer {
             let list = display_list
                 .cast::<PyTuple>()
                 .map_err(|_| PyTypeError::new_err("display_list must be a tuple"))?;
-            let shapes = copied(|| copy_each(list, command))?;
+            let commands = copied(|| copy_each(list, |value| command(value, self.engine_id)))?;
 
             let drawn = self.run(py, move |offscreen| {
-                offscreen.render(&shapes.map_err(Failure::Render)?)
+                offscreen.render(&commands.map_err(Failure::Render)?)
             })?;
 
             self.outcome(py, drawn)
@@ -417,7 +448,7 @@ impl PyNativeRenderer {
                 return Err(PyTypeError::new_err("update must be a SceneUpdate"));
             }
 
-            let update = copied(|| scene_update(update))?;
+            let update = copied(|| scene_update(update, self.engine_id))?;
 
             let drawn = self.run(py, move |offscreen| {
                 offscreen.update(update.map_err(Failure::Render)?)
@@ -429,7 +460,10 @@ impl PyNativeRenderer {
 
     fn present<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         boundary(py, || {
-            self.run(py, |_| Ok(()))?;
+            self.run(py, |offscreen| {
+                offscreen.trim();
+                Ok(())
+            })?;
 
             backend_member(py, "PresentOutcome", "PRESENTED")
         })
