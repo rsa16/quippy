@@ -33,6 +33,8 @@ class MeasureSession(Protocol):
 
     def record_shaped_paragraph(self, handle: object) -> None: ...
 
+    def record_image(self, handle: object) -> None: ...
+
 
 class MeasureContext:
     """The layout API used to measure and place each child once."""
@@ -44,11 +46,13 @@ class MeasureContext:
         *,
         text_measurer: Any,
         direction: Direction,
+        image_store: Any = None,
     ) -> None:
         self._session = session
         self.constraints = constraints
         self.text_measurer = text_measurer
         self.direction = direction
+        self.image_store = image_store
 
     @property
     def children(self) -> tuple[Any, ...]:
@@ -74,3 +78,6 @@ class MeasureContext:
 
     def record_shaped_paragraph(self, handle: object) -> None:
         self._session.record_shaped_paragraph(handle)
+
+    def record_image(self, handle: object) -> None:
+        self._session.record_image(handle)

@@ -22,6 +22,10 @@ class PaintContext(Protocol):
         """Return the node's shaped paragraph, if layout produced one."""
         ...
 
+    def image(self) -> object | None:
+        """Return the node's decoded image handle, if layout produced one."""
+        ...
+
     def emit(self, command: Any, *, opacity: float = 1.0) -> None:
         """Flatten ``command`` with ``opacity`` and emit it into the active sink."""
         ...

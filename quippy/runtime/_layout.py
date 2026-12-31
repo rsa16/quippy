@@ -65,6 +65,7 @@ class LayoutNode(Protocol):
     intrinsics: tuple[float, float, float, float]
     measure_result: MeasureResult | None
     shaped_paragraph: object | None
+    image: object | None
     size: Size
     offset: Offset
 
@@ -144,10 +145,12 @@ class LayoutPass:
         text_measurer: Any,
         direction: Direction,
         record_measure: Callable[[], None],
+        image_store: Any,
     ) -> None:
         self._text_measurer = text_measurer
         self._direction = direction
         self._record_measure = record_measure
+        self._image_store = image_store
 
     def layout(self, root: LayoutNode, constraints: BoxConstraints) -> Size:
         """Lay out dirty nodes and return the root size."""
@@ -255,6 +258,7 @@ class LayoutPass:
                 inner_constraints,
                 text_measurer=self._text_measurer,
                 direction=direction,
+                image_store=self._image_store,
             )
             widget = node.widget
 
@@ -316,6 +320,7 @@ class LayoutPass:
                 current_constraints,
                 text_measurer=self._text_measurer,
                 direction=direction,
+                image_store=self._image_store,
             )
             called = False
 
@@ -390,6 +395,7 @@ class LayoutPass:
             _intrinsic_constraints(is_width, argument),
             text_measurer=self._text_measurer,
             direction=direction,
+            image_store=self._image_store,
         )
 
         def base_fn(arg: float) -> float:
@@ -431,6 +437,7 @@ class LayoutPass:
                 _intrinsic_constraints(is_width, argument),
                 text_measurer=self._text_measurer,
                 direction=direction,
+                image_store=self._image_store,
             )
             measured = widget.measure(leaf_ctx)
 
@@ -512,6 +519,9 @@ class _MeasureSession:
     def record_shaped_paragraph(self, handle: object) -> None:
         self._node.shaped_paragraph = handle
 
+    def record_image(self, handle: object) -> None:
+        self._node.image = handle
+
 
 class _IntrinsicSession:
     """Read-only session used while a leaf computes an intrinsic on demand."""
@@ -553,3 +563,6 @@ class _IntrinsicSession:
 
     def record_shaped_paragraph(self, handle: object) -> None:
         raise LayoutError("cannot record a shaped paragraph during intrinsic queries")
+
+    def record_image(self, handle: object) -> None:
+        raise LayoutError("cannot record an image during intrinsic queries")

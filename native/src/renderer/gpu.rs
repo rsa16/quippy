@@ -1,4 +1,5 @@
-//! Offscreen Vulkan target: clear, interleaved shapes and text, RGBA8 readback.
+//! Offscreen Vulkan target: clear, interleaved shapes, images and text, RGBA8
+//! readback.
 
 use std::future::Future;
 use std::ops::Range;
@@ -10,6 +11,7 @@ use super::batch::{instances, linear, Instance};
 use super::scene::{Cache, Command, Glyphs, Shape, Update};
 use super::session::{reserved, Failure, Resource};
 use super::text::{Text, TextDraw, MAX_ATLAS_DIMENSION};
+use super::textures::{self, Images, INSTANCE_BYTES};
 use crate::engine::Engine;
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -21,6 +23,7 @@ const UNAVAILABLE: &str = "no usable Vulkan adapter: Quippy needs the Vulkan loa
 #[derive(Default)]
 struct Frame {
     instances: Vec<u8>,
+    image_instances: Vec<u8>,
     batches: Vec<Batch>,
 }
 
@@ -28,6 +31,11 @@ enum Batch {
     /// Instance indices of consecutive shapes.
     Shapes(Range<u32>),
     Text(TextDraw),
+    Image {
+        /// Index of the image instance to draw.
+        index: u32,
+        id: u64,
+    },
 }
 
 struct Target {
@@ -42,6 +50,7 @@ pub struct Offscreen {
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
     text: Text,
+    images: Images,
     /// `None` when either extent is zero.
     target: Option<Target>,
     scale: f32,
@@ -189,6 +198,8 @@ impl Offscreen {
         let pipeline = create_pipeline(&device);
         let text = Text::new(&device, &queue, FORMAT, engine);
 
+        let images = Images::new(&device, FORMAT);
+
         let target = (width > 0 && height > 0).then(|| Target {
             texture: device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("quippy offscreen target"),
@@ -223,6 +234,7 @@ impl Offscreen {
             queue,
             pipeline,
             text,
+            images,
             target,
             scale,
             // The target is opaque, so the background's alpha does not apply.
@@ -278,14 +290,14 @@ impl Offscreen {
         let size = (target.width, target.height);
         self.text.begin_frame();
 
-        let same_kind = |a: &Command, b: &Command| {
-            matches!(a, Command::Shape(_)) == matches!(b, Command::Shape(_))
-        };
+        let same_kind =
+            |a: &Command, b: &Command| std::mem::discriminant(a) == std::mem::discriminant(b);
 
         for run in commands.chunk_by(same_kind) {
             match run[0] {
                 Command::Shape(_) => self.encode_shapes(run, size, &mut frame)?,
                 Command::Glyphs(_) => self.encode_glyphs(run, size, &mut frame)?,
+                Command::Image(_) => self.encode_images(run, size, &mut frame)?,
             }
         }
 
@@ -303,7 +315,7 @@ impl Offscreen {
             .iter()
             .filter_map(|command| match command {
                 Command::Shape(shape) => Some(*shape),
-                Command::Glyphs(_) => None,
+                Command::Glyphs(_) | Command::Image(_) => None,
             })
             .collect();
         let first = (frame.instances.len() / Instance::BYTES) as u32;
@@ -326,7 +338,7 @@ impl Offscreen {
             .iter()
             .filter_map(|command| match command {
                 Command::Glyphs(glyphs) => Some(glyphs),
-                Command::Shape(_) => None,
+                Command::Shape(_) | Command::Image(_) => None,
             })
             .collect();
         let mut draws = Vec::new();
@@ -343,23 +355,59 @@ impl Offscreen {
         Ok(())
     }
 
+    /// Append the draws for a run of image commands, uploading new textures.
+    fn encode_images(
+        &mut self,
+        run: &[Command],
+        (width, height): (u32, u32),
+        frame: &mut Frame,
+    ) -> Result<(), Failure> {
+        let image_draws = run.iter().filter_map(|command| match command {
+            Command::Image(draw) => Some(draw),
+            Command::Shape(_) | Command::Glyphs(_) => None,
+        });
+
+        for draw in image_draws {
+            let Some(instance) = textures::instance(draw, self.scale, width as f32, height as f32)
+            else {
+                continue;
+            };
+
+            self.images.upload(&self.device, &self.queue, &draw.image)?;
+            let index = (frame.image_instances.len() / INSTANCE_BYTES) as u32;
+            frame
+                .image_instances
+                .extend(instance.into_iter().flat_map(f32::to_ne_bytes));
+            frame.batches.push(Batch::Image {
+                index,
+                id: draw.image.id,
+            });
+        }
+
+        Ok(())
+    }
+
+    /// A vertex buffer holding `bytes`, unless there are none.
+    fn vertices(&self, bytes: &[u8]) -> Option<wgpu::Buffer> {
+        (!bytes.is_empty()).then(|| {
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("quippy instances"),
+                size: bytes.len() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.queue.write_buffer(&buffer, 0, bytes);
+            buffer
+        })
+    }
+
     fn draw(&mut self, frame: &Frame) -> Result<bool, Failure> {
         let Some(target) = &self.target else {
             return Ok(false);
         };
 
-        let instances = &frame.instances;
-
-        let buffer = (!instances.is_empty()).then(|| {
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("quippy instances"),
-                size: instances.len() as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.queue.write_buffer(&buffer, 0, instances);
-            buffer
-        });
+        let buffer = self.vertices(&frame.instances);
+        let image_buffer = self.vertices(&frame.image_instances);
 
         let view = target.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -392,6 +440,12 @@ impl Offscreen {
                     // Every shape in the frame was invisible.
                     (Batch::Shapes(_), None) => {}
                     (Batch::Text(draw), _) => self.text.draw(*draw, &mut pass)?,
+                    (&Batch::Image { index, id }, _) => {
+                        // Every image batch added an instance to this buffer.
+                        if let Some(images) = &image_buffer {
+                            self.images.draw(id, images, index, &mut pass);
+                        }
+                    }
                 }
             }
         }
@@ -466,7 +520,8 @@ impl Offscreen {
 mod tests {
     use super::*;
     use crate::engine::{params, LayoutParams};
-    use crate::renderer::scene::{PaintState, Transform};
+    use crate::images::{Source, Store};
+    use crate::renderer::scene::{ImageDraw, PaintState, Rect, Transform};
     use crate::renderer::session::Session;
 
     /// Without an adapter the test is skipped, unless strict mode requires one.
@@ -483,6 +538,54 @@ mod tests {
             }
             Err(failure) => panic!("{failure:?}"),
         }
+    }
+
+    #[test]
+    fn textures_are_uploaded_once_and_only_when_first_painted() {
+        let Some(session) = offscreen(4) else {
+            return;
+        };
+        let store = Store::new();
+        let data = include_bytes!("../../../tests/images/quadrants.png");
+        let image = store.decode(Source::Bytes(data.to_vec())).expect("decoded");
+        let draw = |x: f32| {
+            Command::Image(ImageDraw {
+                image: Arc::clone(&image),
+                source: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 24.0,
+                    height: 16.0,
+                },
+                rect: Rect {
+                    x,
+                    y: 0.0,
+                    width: 1.0,
+                    height: 1.0,
+                },
+                state: PaintState {
+                    clip: None,
+                    opacity: 1.0,
+                    transform: Transform {
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        translate_x: 0.0,
+                        translate_y: 0.0,
+                    },
+                },
+            })
+        };
+        let uploaded = |commands: &[Command]| {
+            session.run(|offscreen| {
+                offscreen.render(commands)?;
+                Ok(offscreen.images.uploaded())
+            })
+        };
+
+        assert_eq!(uploaded(&[]), Ok(0));
+        assert_eq!(uploaded(&[draw(100.0)]), Ok(0));
+        assert_eq!(uploaded(&[draw(0.0), draw(1.0)]), Ok(1));
+        assert_eq!(uploaded(&[draw(0.0)]), Ok(1));
     }
 
     #[test]

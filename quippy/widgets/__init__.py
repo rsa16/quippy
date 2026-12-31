@@ -15,6 +15,7 @@ Usage:
 """
 
 from .base import Composite, Layout, Leaf, Widget
+from .image import Image, ImageFit
 from .layout import Box, Column, CustomLayout, Directionality, LayoutError, Row
 from .measure import MeasureContext, MeasureResult
 from .modifiers import (
@@ -53,6 +54,8 @@ __all__ = [
     "CustomLayout",
     "Directionality",
     "FontConfig",
+    "Image",
+    "ImageFit",
     "Layout",
     "LayoutError",
     "Leaf",

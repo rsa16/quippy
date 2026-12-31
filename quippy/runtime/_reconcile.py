@@ -119,6 +119,7 @@ class Node:
         "direction",
         "dirty_axes",
         "disposed",
+        "image",
         "intrinsics",
         "measure_result",
         "mounted",
@@ -148,6 +149,7 @@ class Node:
         self.intrinsics = (0.0, 0.0, 0.0, 0.0)
         self.measure_result: MeasureResult | None = None
         self.shaped_paragraph: object | None = None
+        self.image: object | None = None
         self.paint_caches: dict[int, Any] = {}
         self._composed_once = False
         self.mounted = False

@@ -324,6 +324,35 @@ class GlyphRun:
 
 
 @dataclass(frozen=True, slots=True)
+class Image:
+    """Part of a decoded image scaled into a rectangle.
+
+    ``source`` is in image pixels and ``rect`` in local logical coordinates.
+    ``handle`` comes from the renderer's image store.
+    """
+
+    kind: ClassVar[str] = "image"
+
+    handle: Any
+    source: Rect
+    rect: Rect
+    clip: Rect | None = None
+    opacity: float = 1.0
+    transform: tuple[float, float, float, float] = _IDENTITY_TRANSFORM
+
+    def __post_init__(self) -> None:
+        if self.handle is None:
+            raise TypeError("image handle must not be None")
+        if not isinstance(self.source, Rect) or not isinstance(self.rect, Rect):
+            raise TypeError("image source and rect must be Rects")
+
+        _validate_clip(self.clip, "command clip must be a Rect or None")
+        opacity, transform = _validate_opacity_and_transform(self.opacity, self.transform)
+        object.__setattr__(self, "opacity", opacity)
+        object.__setattr__(self, "transform", transform)
+
+
+@dataclass(frozen=True, slots=True)
 class DropShadow:
     """A soft drop shadow drawn behind a rounded rectangle."""
 
@@ -387,13 +416,13 @@ class Fragment:
     """The drawing commands and child entries for one fragment, in draw order."""
 
     fragment_id: int
-    items: tuple[Fill | UniformBorder | DropShadow | GlyphRun | SceneEntry, ...] = ()
+    items: tuple[Fill | UniformBorder | DropShadow | GlyphRun | Image | SceneEntry, ...] = ()
 
     def __post_init__(self) -> None:
         _fragment_id(self.fragment_id)
         if not isinstance(self.items, tuple):
             raise TypeError("fragment items must be a tuple")
-        allowed = (Fill, UniformBorder, DropShadow, GlyphRun, SceneEntry)
+        allowed = (Fill, UniformBorder, DropShadow, GlyphRun, Image, SceneEntry)
         if not all(isinstance(item, allowed) for item in self.items):
             raise TypeError("fragment items must be paint commands or SceneEntry")
 

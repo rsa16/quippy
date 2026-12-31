@@ -19,6 +19,7 @@ from .backend import RenderError
 from .display_list import (
     DropShadow,
     Fragment,
+    Image,
     PaintState,
     SceneEntry,
     SceneUpdate,
@@ -106,6 +107,10 @@ def _check_command(command: Any) -> None:
 
     if isinstance(command, UniformBorder) and _narrowed(command.width) <= 0.0:
         raise RenderError("border width must stay positive in the native renderer")
+
+    if isinstance(command, Image):
+        source = command.source
+        _check_rect(source.x, source.y, source.width, source.height)
 
     for x, y, width, height in _painted_boxes(command):
         _check_rect(x, y, width, height)

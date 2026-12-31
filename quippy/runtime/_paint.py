@@ -90,6 +90,9 @@ class NodePaintContext:
     def shaped_paragraph(self) -> object | None:
         return self._node.shaped_paragraph
 
+    def image(self) -> object | None:
+        return self._node.image
+
     def emit(self, command: Any, *, opacity: float = 1.0) -> None:
         flattened = self._state.apply_opacity(opacity).flatten_command(command)
         self._emit_command(flattened)

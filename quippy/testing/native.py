@@ -145,6 +145,9 @@ class TextEngineProbe:
 class OffscreenRenderer:
     """A real Vulkan renderer drawing into memory, with its own text engine.
 
+    It also has its own image store, unless given the ``image_store`` of another
+    renderer to share the handles it decoded.
+
     ``RenderError`` (a bad command, scene reference or early readback) and
     ``DeviceLostError`` poison the renderer: every later call except ``close``
     raises ``RendererClosedError``.
@@ -167,6 +170,7 @@ class OffscreenRenderer:
         scale: float = 1.0,
         font_config: FontConfig | None = None,
         background: Color | None = None,
+        image_store: Any = None,
     ) -> None:
         fonts = FontConfig(system_fonts=False) if font_config is None else font_config
         color = Color(1.0, 1.0, 1.0, 1.0) if background is None else background
@@ -176,13 +180,14 @@ class OffscreenRenderer:
         native = importlib.import_module("quippy._native")
         engine = native.NativeTextEngine(fonts.system_fonts, fonts.files)
         self._text_engine = TextEngineProbe(engine)
+        self._image_store = native.NativeImageStore() if image_store is None else image_store
         self._renderer: Any = native.NativeRenderer.offscreen(
             width,
             height,
             scale,
             (color.r, color.g, color.b, color.a),
             engine,
-            native.NativeImageStore(),
+            self._image_store,
         )
 
     def __enter__(self) -> OffscreenRenderer:
@@ -195,6 +200,11 @@ class OffscreenRenderer:
     def text_engine(self) -> TextEngineProbe:
         """Layout probes on the engine whose paragraphs this renderer draws."""
         return self._text_engine
+
+    @property
+    def image_store(self) -> Any:
+        """The store whose image handles this renderer draws."""
+        return self._image_store
 
     @property
     def renderer_info(self) -> RendererInfo:

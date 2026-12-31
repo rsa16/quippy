@@ -61,6 +61,7 @@ def _resolve_surface_metrics(
     width = _event_field(event, "width", "logical_width")
     height = _event_field(event, "height", "logical_height")
     logical_size = _event_field(event, "logical_size")
+
     if width is None and logical_size is not None:
         width = logical_size[0]
     if height is None and logical_size is not None:
@@ -78,10 +79,12 @@ def _resolve_surface_metrics(
     physical_width = _event_field(event, "physical_width")
     physical_height = _event_field(event, "physical_height")
     physical_size = _event_field(event, "physical_size")
+
     if physical_width is None and physical_size is not None:
         physical_width = physical_size[0]
     if physical_height is None and physical_size is not None:
         physical_height = physical_size[1]
+
     if physical_width is None:
         physical_width = float(width) * scale
     if physical_height is None:
@@ -168,6 +171,7 @@ class App:
     def _wake_platform(self) -> None:
         platform = self.platform
         wake = getattr(platform, "wake", None)
+
         if callable(wake):
             wake()
 
@@ -298,6 +302,7 @@ class App:
             return
 
         kind = _event_field(event, "kind")
+
         if kind in ("close", "quit"):
             self.close()
         elif kind == "resize":
@@ -336,12 +341,14 @@ class App:
             or runtime.frame_due()
             or self._closing
         )
+
         if not has_next_work:
             self.platform.wait_for_event(runtime.nearest_deadline)
 
     def _stop_if_closing(self) -> bool:
         if not self._closing:
             return False
+
         self._shutdown()
         return True
 
@@ -402,6 +409,7 @@ class App:
         if self._started:
             if runtime is not None:
                 collector.attempt(runtime.unmount)
+
             collector.attempt(discard_effects)
             collector.attempt(self._sync_deadline)
 
@@ -414,6 +422,7 @@ class App:
             renderer = self.renderer
             if renderer is not None:
                 collector.attempt(renderer.close)
+
             if platform is not None:
                 collector.attempt(platform.destroy_window)
 
@@ -440,6 +449,7 @@ class App:
 
         try:
             self._start()
+
             while not self._closing:
                 self._turn()
         except BaseException as exc:

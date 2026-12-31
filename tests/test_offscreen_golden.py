@@ -1,4 +1,4 @@
-"""Golden images of shapes, effects and bundled-Inter text, gated only under lavapipe.
+"""Golden images of shapes, effects, images and bundled-Inter text, gated only under lavapipe.
 
 Regenerate (inside the pinned Ubuntu 24.04 lavapipe container only):
     QUIPPY_REGEN_GOLDENS=1 QUIPPY_TEST_STRICT_VULKAN=1 pytest -m gpu tests/test_offscreen_golden.py
@@ -13,13 +13,16 @@ from typing import Any
 
 import pytest
 
-from quippy.geometry import Offset, Rect
-from quippy.rendering import DropShadow, Fill, GlyphRun, UniformBorder
+from quippy.geometry import Alignment, Offset, Rect
+from quippy.rendering import DropShadow, Fill, GlyphRun, Image, PaintState, UniformBorder
+from quippy.runtime import Runtime
 from quippy.style import Color
 from quippy.testing import OffscreenRenderer
-from quippy.widgets import FontConfig, TextAlign, TextOverflow
+from quippy.widgets import Box, FontConfig, ImageFit, Size, TextAlign, TextOverflow
+from quippy.widgets import Image as ImageWidget
 
 GOLDENS = Path(__file__).parent / "golden"
+IMAGES = Path(__file__).parent / "images"
 WIDTH, HEIGHT = 64, 48
 
 pytestmark = pytest.mark.harness
@@ -110,6 +113,72 @@ def _text_commands(renderer: OffscreenRenderer, name: str) -> tuple[object, ...]
     layout, paint = TEXT_SCENES[name]
     probe = renderer.text_engine.layout(PARAGRAPH, size=13.0, width=116.0, **layout)
     return (GlyphRun(probe.paragraph, Offset(6, 4), BLACK, **paint),)
+
+
+# Widget placements: fit, alignment, box size and where the box goes.
+FITS = tuple(
+    (fit, alignment, size, Offset(2 + 24 * column, top))
+    for alignment, size, top in (
+        (Alignment.center, (20, 20), 2),
+        (Alignment.bottom_right, (20, 11), 30),
+    )
+    for column, fit in enumerate(ImageFit)
+)
+
+
+def _placed_images(renderer: OffscreenRenderer, path: Path) -> tuple[object, ...]:
+    """What the ``Image`` widget paints for each of ``FITS``, on ``renderer``'s store."""
+    commands: list[object] = []
+
+    for fit, alignment, size, offset in FITS:
+        image = ImageWidget(path, fit, alignment, modifiers=(Size(*size),))
+        runtime = Runtime(
+            platform=None, renderer=None, text_measurer=None, image_store=renderer.image_store
+        )
+        runtime.mount(Box(image))
+        runtime.layout()
+        (painted,) = runtime.paint()
+        runtime.unmount()
+        box = Fill(Rect(offset.x, offset.y, *size), color=SHADE)
+        placed = PaintState().flatten_command(painted, delta=offset)
+        commands += [box, placed]
+
+    return tuple(commands)
+
+
+def _composed_images(renderer: OffscreenRenderer) -> tuple[object, ...]:
+    handle = renderer.image_store.decode(IMAGES / "quadrants.png")
+    full = Rect(0, 0, 24, 16)
+    return (
+        Image(handle, full, Rect(2, 2, 36, 24), clip=Rect(8, 6, 24, 16)),
+        Image(handle, full, Rect(0, 0, 12, 8), transform=(2.5, 1.5, 42.0, 4.0)),
+        Image(handle, full, Rect(4, 30, 24, 16), opacity=0.4),
+        Image(handle, Rect(6, 4, 12, 8), Rect(40.5, 24.25, 50, 20)),
+    )
+
+
+def _interleaved(renderer: OffscreenRenderer) -> tuple[object, ...]:
+    store = renderer.image_store
+    photo = store.decode(IMAGES / "quadrants.jpg")
+    translucent = store.decode(IMAGES / "translucent.png")
+    probe = renderer.text_engine.layout("Image order", size=16.0)
+    full = Rect(0, 0, 24, 16)
+    return (
+        Fill(Rect(4, 4, 70, 44), radius=8, color=PURPLE),
+        Image(photo, full, Rect(10, 10, 48, 32)),
+        GlyphRun(probe.paragraph, Offset(14, 14), BLACK),
+        Image(translucent, full, Rect(36, 18, 54, 36)),
+        UniformBorder(Rect(30, 14, 40, 30), 6, 2, BLACK),
+        GlyphRun(probe.paragraph, Offset(14, 32), GREEN),
+    )
+
+
+IMAGE_SCENES: dict[str, Callable[[OffscreenRenderer], tuple[object, ...]]] = {
+    "image_fit_png": lambda renderer: _placed_images(renderer, IMAGES / "quadrants.png"),
+    "image_fit_jpeg": lambda renderer: _placed_images(renderer, IMAGES / "progressive.jpg"),
+    "image_composed": _composed_images,
+    "image_interleaved": _interleaved,
+}
 
 
 def _chunk(kind: bytes, data: bytes) -> bytes:
@@ -206,3 +275,9 @@ def test_shape_golden(name):
 @pytest.mark.parametrize("name", list(TEXT_SCENES))
 def test_text_golden(name):
     _check_golden(name, TEXT_WIDTH, TEXT_HEIGHT, lambda renderer: _text_commands(renderer, name))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", list(IMAGE_SCENES))
+def test_image_golden(name):
+    _check_golden(name, 96, 56, IMAGE_SCENES[name])

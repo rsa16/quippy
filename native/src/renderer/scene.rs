@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::engine::ShapedParagraph;
+use crate::images::DecodedImage;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -213,11 +214,35 @@ impl Glyphs {
     }
 }
 
+/// Part of a decoded image scaled into a local rectangle.
+#[derive(Clone, Debug)]
+pub struct ImageDraw {
+    pub image: Arc<DecodedImage>,
+    /// In image pixels.
+    pub source: Rect,
+    pub rect: Rect,
+    pub state: PaintState,
+}
+
+impl ImageDraw {
+    fn validate(&self) -> Result<(), String> {
+        self.source.validate("source")?;
+        self.rect.validate("rect")?;
+        self.state.validate()?;
+
+        self.state
+            .transform
+            .map(&self.rect)
+            .validate_extent("transformed rect")
+    }
+}
+
 /// One thing to paint.
 #[derive(Clone, Debug)]
 pub enum Command {
     Shape(Shape),
     Glyphs(Glyphs),
+    Image(ImageDraw),
 }
 
 impl Command {
@@ -225,6 +250,7 @@ impl Command {
         match self {
             Self::Shape(shape) => shape.validate(),
             Self::Glyphs(glyphs) => glyphs.validate(),
+            Self::Image(draw) => draw.validate(),
         }
     }
 }
@@ -263,6 +289,16 @@ impl Entry {
                 origin: (glyphs.origin.0 + dx, glyphs.origin.1 + dy),
                 state: self.compose(glyphs.state),
                 ..glyphs
+            }),
+
+            Command::Image(draw) => Command::Image(ImageDraw {
+                rect: Rect {
+                    x: draw.rect.x + dx,
+                    y: draw.rect.y + dy,
+                    ..draw.rect
+                },
+                state: self.compose(draw.state),
+                ..draw
             }),
         }
     }
@@ -507,7 +543,7 @@ mod tests {
             .iter()
             .map(|command| match command {
                 Command::Shape(shape) => *shape,
-                Command::Glyphs(_) => panic!("expected a shape"),
+                _ => panic!("expected a shape"),
             })
             .collect()
     }

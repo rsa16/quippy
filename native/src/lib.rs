@@ -1,6 +1,7 @@
 //! Private PyO3 boundary for the Quippy native text engine and renderer.
 
 mod engine;
+mod images;
 mod renderer;
 
 use std::collections::HashMap;
@@ -10,12 +11,13 @@ use std::sync::{Arc, Mutex};
 
 use pyo3::exceptions::{PyImportError, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyTuple, PyType};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyTuple, PyType};
 
 use engine::{
     CacheStats, Direction, Engine, EngineError, InspectedLine, LayoutParams, ShapedParagraph,
     TextAlign, TextOverflow,
 };
+use images::{DecodeError, DecodedImage, Source, Store};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const EXCEPTION_NAMES: [&str; 6] = [
@@ -429,6 +431,82 @@ impl PyNativeTextEngine {
     }
 }
 
+/// A handle to a decoded image that keeps it in memory.
+#[pyclass(name = "NativeImageHandle", frozen, eq, hash)]
+pub(crate) struct PyImageHandle {
+    inner: Arc<DecodedImage>,
+    store_id: u64,
+}
+
+/// Handles of one decoded image are equal.
+impl PartialEq for PyImageHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.id == other.inner.id
+    }
+}
+
+impl std::hash::Hash for PyImageHandle {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.inner.id.hash(state);
+    }
+}
+
+#[pymethods]
+impl PyImageHandle {
+    #[getter]
+    fn natural_size(&self) -> (u32, u32) {
+        (self.inner.width, self.inner.height)
+    }
+}
+
+/// The app-scoped image cache.
+#[pyclass(name = "NativeImageStore", frozen)]
+struct PyNativeImageStore {
+    store: Store,
+}
+
+/// `bytes` are image data; `str` and `os.PathLike` name a file.
+fn extract_source(value: &Bound<'_, PyAny>) -> PyResult<Source> {
+    if let Ok(data) = value.cast::<PyBytes>() {
+        return Ok(Source::Bytes(data.as_bytes().to_vec()));
+    }
+
+    let os = value.py().import("os")?;
+    let path = os.call_method1("fsdecode", (value,))?;
+    // Unlike `abspath`, this resolves symlinks before any `..` after them.
+    let path = os.getattr("path")?.call_method1("realpath", (path,))?;
+
+    Ok(Source::Path(path.extract()?))
+}
+
+#[pymethods]
+impl PyNativeImageStore {
+    #[new]
+    fn new() -> Self {
+        Self {
+            store: Store::new(),
+        }
+    }
+
+    fn decode(&self, py: Python<'_>, source: &Bound<'_, PyAny>) -> PyResult<PyImageHandle> {
+        let source = extract_source(source)?;
+        let decoded = py.detach(|| catch_unwind(AssertUnwindSafe(|| self.store.decode(source))));
+
+        match decoded {
+            Ok(Ok(inner)) => Ok(PyImageHandle {
+                inner,
+                store_id: self.store.id,
+            }),
+            // Raises the `OSError` subclass matching the failure.
+            Ok(Err(DecodeError::Io(error))) => Err(error.into()),
+            Ok(Err(DecodeError::Invalid(message))) => Err(PyValueError::new_err(format!(
+                "failed to decode image: {message}"
+            ))),
+            Err(payload) => Err(native_error(py, "RenderError", &panic_message(payload))),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum IntrinsicKind {
     MinWidth,
@@ -610,7 +688,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyNativeTextEngine>()?;
     module.add_class::<PyShapedParagraph>()?;
     module.add_class::<PyTextCacheStats>()?;
-    module.add_class::<renderer::PyNativeImageStore>()?;
+    module.add_class::<PyNativeImageStore>()?;
+    module.add_class::<PyImageHandle>()?;
     module.add_class::<renderer::PyNativeRenderer>()?;
 
     let backend = py.import("quippy.rendering.backend")?;

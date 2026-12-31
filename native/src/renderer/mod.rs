@@ -6,6 +6,7 @@ mod gpu;
 mod scene;
 mod session;
 mod text;
+mod textures;
 
 use std::sync::Arc;
 
@@ -13,37 +14,29 @@ use pyo3::exceptions::{PyException, PyMemoryError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyInt, PyTuple};
 
-use crate::{extract_float, native_error, PyNativeTextEngine, PyShapedParagraph};
+use crate::{
+    extract_float, native_error, PyImageHandle, PyNativeImageStore, PyNativeTextEngine,
+    PyShapedParagraph,
+};
 use gpu::Offscreen;
 use scene::{
-    Command, Effect, Entry, Fragment, Glyphs, Item, PaintState, Rect, Shape, Transform, Update,
+    Command, Effect, Entry, Fragment, Glyphs, ImageDraw, Item, PaintState, Rect, Shape, Transform,
+    Update,
 };
 use session::{catching, reserved, Failure, Session};
-
-/// The app-scoped image cache. It has no contents until images are supported.
-#[pyclass(name = "NativeImageStore", frozen)]
-pub struct PyNativeImageStore {
-    inner: Arc<()>,
-}
-
-#[pymethods]
-impl PyNativeImageStore {
-    #[new]
-    fn new() -> Self {
-        Self {
-            inner: Arc::new(()),
-        }
-    }
-}
 
 #[pyclass(name = "NativeRenderer", frozen)]
 pub struct PyNativeRenderer {
     session: Session<Offscreen>,
     info: gpu::AdapterSummary,
-    /// The text engine whose paragraphs this renderer accepts.
+    owners: Owners,
+}
+
+/// The text engine and image store whose handles a renderer accepts.
+#[derive(Clone, Copy)]
+struct Owners {
     engine_id: u64,
-    // Shared so that Python wrapper lifetimes never control native ones.
-    _images: Arc<()>,
+    store_id: u64,
 }
 
 fn raise(py: Python<'_>, failure: Failure) -> PyErr {
@@ -293,9 +286,29 @@ fn glyphs(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Glyphs> {
     })
 }
 
-fn command(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Command> {
+fn image_draw(object: &Bound<'_, PyAny>, store_id: u64) -> Wire<ImageDraw> {
+    let handle = field(object, "handle")?;
+    let handle = handle
+        .cast::<PyImageHandle>()
+        .map_err(|_| "image handle must be a NativeImageHandle")?
+        .get();
+
+    if handle.store_id != store_id {
+        return Err("image handle belongs to a different image store".into());
+    }
+
+    Ok(ImageDraw {
+        image: Arc::clone(&handle.inner),
+        source: rect(&field(object, "source")?)?,
+        rect: rect(&field(object, "rect")?)?,
+        state: paint_state(object)?,
+    })
+}
+
+fn command(object: &Bound<'_, PyAny>, owners: Owners) -> Wire<Command> {
     let effect = match kind(object)?.as_str() {
-        "glyph_run" => return glyphs(object, engine_id).map(Command::Glyphs),
+        "glyph_run" => return glyphs(object, owners.engine_id).map(Command::Glyphs),
+        "image" => return image_draw(object, owners.store_id).map(Command::Image),
         "fill" => Effect::Fill,
         "uniform_border" => Effect::Border {
             width: number(&field(object, "width")?, "width")?,
@@ -313,33 +326,31 @@ fn command(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Command> {
     shape(object, effect).map(Command::Shape)
 }
 
-fn item(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Item> {
+fn item(object: &Bound<'_, PyAny>, owners: Owners) -> Wire<Item> {
     if kind(object)? == "scene_entry" {
         entry(object).map(Item::Entry)
     } else {
-        command(object, engine_id).map(Item::Command)
+        command(object, owners).map(Item::Command)
     }
 }
 
-fn fragment(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Fragment> {
+fn fragment(object: &Bound<'_, PyAny>, owners: Owners) -> Wire<Fragment> {
     let items = field(object, "items")?;
     Ok(Fragment {
         id: fragment_id(&field(object, "fragment_id")?)?,
         items: copy_each(tuple(&items, "fragment items")?, |value| {
-            item(value, engine_id)
+            item(value, owners)
         })?,
     })
 }
 
-fn scene_update(object: &Bound<'_, PyAny>, engine_id: u64) -> Wire<Update> {
+fn scene_update(object: &Bound<'_, PyAny>, owners: Owners) -> Wire<Update> {
     let root = field(object, "root")?;
     let upserts = field(object, "upserts")?;
     let drops = field(object, "drops")?;
     Ok(Update {
         root: (!root.is_none()).then(|| entry(&root)).transpose()?,
-        upserts: copy_each(tuple(&upserts, "upserts")?, |value| {
-            fragment(value, engine_id)
-        })?,
+        upserts: copy_each(tuple(&upserts, "upserts")?, |value| fragment(value, owners))?,
         drops: copy_each(tuple(&drops, "drops")?, fragment_id)?,
     })
 }
@@ -396,8 +407,10 @@ impl PyNativeRenderer {
             Ok(Self {
                 info,
                 session: Session::new(offscreen),
-                engine_id,
-                _images: Arc::clone(&images.inner),
+                owners: Owners {
+                    engine_id,
+                    store_id: images.store.id,
+                },
             })
         })
     }
@@ -423,10 +436,11 @@ impl PyNativeRenderer {
         display_list: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         boundary(py, || {
+            let owners = self.owners;
             let list = display_list
                 .cast::<PyTuple>()
                 .map_err(|_| PyTypeError::new_err("display_list must be a tuple"))?;
-            let commands = copied(|| copy_each(list, |value| command(value, self.engine_id)))?;
+            let commands = copied(|| copy_each(list, |value| command(value, owners)))?;
 
             let drawn = self.run(py, move |offscreen| {
                 offscreen.render(&commands.map_err(Failure::Render)?)
@@ -448,7 +462,7 @@ impl PyNativeRenderer {
                 return Err(PyTypeError::new_err("update must be a SceneUpdate"));
             }
 
-            let update = copied(|| scene_update(update, self.engine_id))?;
+            let update = copied(|| scene_update(update, self.owners))?;
 
             let drawn = self.run(py, move |offscreen| {
                 offscreen.update(update.map_err(Failure::Render)?)

@@ -10,6 +10,7 @@ from ._composition import (
     push_composition,
 )
 from ._errors import ErrorCollector
+from ._images import LazyImageStore
 from ._reactive import (
     Computed,
     Effect,
@@ -34,6 +35,7 @@ __all__ = [
     "Computed",
     "Effect",
     "ErrorCollector",
+    "LazyImageStore",
     "Signal",
     "ThemeProvider",
     "WidgetSpec",

@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import Any
 
 from .._internal import (
+    LazyImageStore,
     flush_effects,
     has_pending_effects,
     layout_scope,
@@ -49,7 +50,12 @@ def resolve_theme(theme: ThemeData | Signal[ThemeData] | None) -> ThemeData | Si
 
 
 class Runtime:
-    """Manages a mounted widget tree and handles updates, layout, and paint."""
+    """Manages a mounted widget tree and handles updates, layout, and paint.
+
+    ``image_store`` decodes the sources of ``Image`` widgets. A renderer draws
+    only the handles of its own store, so pass that store to share it. By
+    default the runtime creates one on first use.
+    """
 
     def __init__(
         self,
@@ -61,10 +67,12 @@ class Runtime:
         viewport_width: float = 800.0,
         viewport_height: float = 600.0,
         theme: ThemeData | Signal[ThemeData] | None = None,
+        image_store: Any = None,
     ) -> None:
         self.platform = platform
         self.renderer = renderer
         self.text_measurer = text_measurer
+        self.image_store: Any = LazyImageStore() if image_store is None else image_store
         self.direction = direction
         self.viewport_size = Size(viewport_width, viewport_height)
 
@@ -190,6 +198,7 @@ class Runtime:
             text_measurer=self.text_measurer,
             direction=self.direction,
             record_measure=self._record_measure,
+            image_store=self.image_store,
         )
         with layout_scope():
             layout_pass.layout(self.root, constraints)
@@ -317,6 +326,7 @@ class Runtime:
         self.platform = None
         self.renderer = None
         self.text_measurer = None
+        self.image_store = None
 
     def node_snapshot(self) -> NodeSnapshot | None:
         """Return a read-only snapshot of the mounted tree, or None before mount."""
