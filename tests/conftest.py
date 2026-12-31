@@ -5,7 +5,16 @@ from functools import cache
 import pytest
 
 from quippy.geometry import Offset, Rect
-from quippy.rendering import Fill, Fragment, PaintState, RendererError, SceneEntry, SceneUpdate
+from quippy.rendering import (
+    DropShadow,
+    Fill,
+    Fragment,
+    PaintState,
+    RendererError,
+    SceneEntry,
+    SceneUpdate,
+    UniformBorder,
+)
 from quippy.testing import OffscreenRenderer, strict_vulkan_required
 
 
@@ -32,7 +41,7 @@ def _scaled(scale: float) -> PaintState:
 
 
 # Updates whose values are valid Python but do not survive the f32 wire.
-_OVERFLOWS: dict[str, tuple[Fill, PaintState, Offset]] = {
+_OVERFLOWS: dict[str, tuple[Fill | UniformBorder | DropShadow, PaintState, Offset]] = {
     "rect": (Fill(Rect(1e39, 0, 1, 1)), PaintState(), Offset()),
     "scale-underflow": (Fill(Rect(0, 0, 1, 1)), _scaled(1e-50), Offset()),
     "offset": (Fill(Rect(0, 0, 1, 1)), PaintState(), Offset(1e39, 0)),
@@ -44,6 +53,22 @@ _OVERFLOWS: dict[str, tuple[Fill, PaintState, Offset]] = {
     "composed-f64": (
         Fill(Rect(0, 0, 1, 1), transform=(1e38, 1.0, 0.0, 0.0)),
         _scaled(1e38),
+        Offset(),
+    ),
+    "border-width-underflow": (
+        UniformBorder(Rect(0, 0, 1, 1), width=1e-50),
+        PaintState(),
+        Offset(),
+    ),
+    "shadow-offset": (
+        DropShadow(Rect(3e38, 0, 1, 1), offset=Offset(3e38, 0)),
+        PaintState(),
+        Offset(),
+    ),
+    "shadow-blur": (DropShadow(Rect(0, 0, 1, 1), blur=2e38), PaintState(), Offset()),
+    "mapped-shadow": (
+        DropShadow(Rect(0, 0, 1, 1), offset=Offset(1e38, 0)),
+        _scaled(10.0),
         Offset(),
     ),
     "mapped-rect": (

@@ -1,4 +1,4 @@
-"""Solid-fill golden image, gated only under lavapipe.
+"""Golden images of the shape and effect matrix, gated only under lavapipe.
 
 Regenerate (inside the pinned Ubuntu 24.04 lavapipe container only):
     QUIPPY_REGEN_GOLDENS=1 QUIPPY_TEST_STRICT_VULKAN=1 pytest -m gpu tests/test_offscreen_golden.py
@@ -11,22 +11,80 @@ from pathlib import Path
 
 import pytest
 
-from quippy.geometry import Rect
-from quippy.rendering import Fill
+from quippy.geometry import Offset, Rect
+from quippy.rendering import DropShadow, Fill, UniformBorder
 from quippy.style import Color
 from quippy.testing import OffscreenRenderer
 
-GOLDEN = Path(__file__).parent / "golden" / "solid_fill.png"
+GOLDENS = Path(__file__).parent / "golden"
 WIDTH, HEIGHT = 64, 48
 
 pytestmark = pytest.mark.harness
 
-SCENE = (
-    Fill(Rect(4, 4, 24, 16), color=Color.hex("#D32F2F")),
-    Fill(Rect(16, 12, 24, 16), color=Color.hex("#1976D2"), opacity=0.5),
-    Fill(Rect(34, 4, 26, 20), color=Color.hex("#388E3C"), clip=Rect(38, 8, 14, 30)),
-    Fill(Rect(0, 0, 10, 6), color=Color.hex("#7B1FA280"), transform=(2.0, 2.0, 8.0, 30.0)),
-)
+RED = Color.hex("#D32F2F")
+BLUE = Color.hex("#1976D2")
+GREEN = Color.hex("#388E3C")
+PURPLE = Color.hex("#7B1FA280")
+BLACK = Color.hex("#000000")
+SHADE = Color.hex("#00000080")
+
+SCENES = {
+    "solid_fill": (
+        Fill(Rect(4, 4, 24, 16), color=RED),
+        Fill(Rect(16, 12, 24, 16), color=BLUE, opacity=0.5),
+        Fill(Rect(34, 4, 26, 20), color=GREEN, clip=Rect(38, 8, 14, 30)),
+        Fill(Rect(0, 0, 10, 6), color=PURPLE, transform=(2.0, 2.0, 8.0, 30.0)),
+    ),
+    "rounded_fill": (
+        Fill(Rect(3, 3, 28, 20), radius=6, color=RED),
+        Fill(Rect(36, 3, 24, 24), radius=100, color=BLUE),
+        Fill(Rect(3.5, 28.25, 27.5, 15.5), radius=3.5, color=GREEN),
+        Fill(Rect(38, 32, 20, 9), radius=20, color=BLACK),
+    ),
+    "border": (
+        UniformBorder(Rect(3, 3, 26, 18), width=1, color=BLACK),
+        UniformBorder(Rect(34, 3, 26, 18), radius=8, width=3, color=RED),
+        UniformBorder(Rect(3, 26, 26, 18), radius=2, width=6, color=BLUE),
+        Fill(Rect(34, 26, 26, 18), radius=9, color=GREEN),
+        UniformBorder(Rect(34, 26, 26, 18), radius=9, width=1.5, color=BLACK),
+    ),
+    "shadow": (
+        DropShadow(Rect(6, 5, 22, 14), 4, Offset(2, 3), 4, BLACK),
+        Fill(Rect(6, 5, 22, 14), radius=4, color=Color.hex("#FFFFFF")),
+        DropShadow(Rect(38, 6, 18, 14), 0, Offset(3, 3), 0, SHADE),
+        DropShadow(Rect(8, 30, 20, 8), 4, Offset(), 8, RED),
+        DropShadow(Rect(40, 30, 14, 10), 5, Offset(-4, -2), 1.5, BLUE),
+    ),
+    "clip": (
+        DropShadow(Rect(6, 6, 20, 16), 4, Offset(4, 4), 5, BLACK, clip=Rect(0, 0, 28, 24)),
+        Fill(Rect(6, 6, 20, 16), radius=6, color=RED, clip=Rect(10, 0, 40, 18)),
+        UniformBorder(Rect(34, 6, 24, 30), 10, 3, BLUE, clip=Rect(40.5, 10.5, 30, 20)),
+        Fill(Rect(4, 28, 24, 16), radius=8, color=GREEN, clip=Rect(50, 50, 4, 4)),
+    ),
+    "transform": (
+        Fill(Rect(0, 0, 12, 10), radius=4, color=RED, transform=(2.0, 1.0, 3.0, 3.0)),
+        UniformBorder(Rect(0, 0, 8, 14), 4, 2, BLUE, transform=(3.0, 1.5, 34.0, 3.0)),
+        DropShadow(Rect(0, 0, 8, 6), 2, Offset(1, 1), 2, BLACK, transform=(2.5, 2.0, 5.0, 24.0)),
+        Fill(Rect(0, 0, 8, 6), radius=2, color=GREEN, transform=(2.5, 2.0, 5.0, 24.0)),
+        Fill(Rect(10, 8, 20, 16), radius=6, color=BLACK, transform=(0.5, 0.5, 40.0, 30.0)),
+    ),
+    "opacity": (
+        Fill(Rect(4, 4, 30, 24), radius=6, color=RED, opacity=0.5),
+        Fill(Rect(18, 14, 30, 24), radius=6, color=BLUE, opacity=0.5),
+        UniformBorder(Rect(10, 8, 44, 34), 10, 4, BLACK, opacity=0.25),
+        DropShadow(Rect(40, 4, 18, 14), 4, Offset(0, 2), 4, BLACK, opacity=0.5),
+        Fill(Rect(40, 4, 18, 14), radius=4, color=PURPLE, opacity=0.5),
+    ),
+    "order": (
+        DropShadow(Rect(8, 6, 30, 22), 5, Offset(3, 3), 4, BLACK),
+        Fill(Rect(8, 6, 30, 22), radius=5, color=RED),
+        UniformBorder(Rect(8, 6, 30, 22), 5, 3, BLACK),
+        DropShadow(Rect(22, 16, 30, 22), 5, Offset(-3, -3), 4, BLACK),
+        Fill(Rect(22, 16, 30, 22), radius=5, color=BLUE),
+        UniformBorder(Rect(22, 16, 30, 22), 5, 3, GREEN),
+        Fill(Rect(2, 22, 26, 20), radius=8, color=PURPLE),
+    ),
+}
 
 
 def _chunk(kind: bytes, data: bytes) -> bytes:
@@ -88,19 +146,21 @@ def test_golden_tolerance_rejects_each_kind_of_drift():
 
 
 @pytest.mark.gpu
-def test_solid_fill_golden():
+@pytest.mark.parametrize("name", list(SCENES))
+def test_shape_golden(name):
+    golden = GOLDENS / f"{name}.png"
     background = Color.hex("#FAFAFA")
 
     with OffscreenRenderer(WIDTH, HEIGHT, background=background) as renderer:
         if renderer.renderer_info.device_type != "software":
             pytest.skip("goldens are gated only under lavapipe")
-        renderer.render(SCENE)
+        renderer.render(SCENES[name])
         actual = renderer.readback_rgba()
 
     if os.environ.get("QUIPPY_REGEN_GOLDENS") == "1":
-        _write_png(GOLDEN, WIDTH, HEIGHT, actual)
-        pytest.skip(f"regenerated {GOLDEN.name}")
+        _write_png(golden, WIDTH, HEIGHT, actual)
+        pytest.skip(f"regenerated {golden.name}")
 
-    width, height, expected = _read_png(GOLDEN)
+    width, height, expected = _read_png(golden)
     assert (width, height) == (WIDTH, HEIGHT)
     assert _within_tolerance(actual, expected)

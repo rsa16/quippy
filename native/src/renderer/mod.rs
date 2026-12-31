@@ -1,6 +1,7 @@
 //! PyO3 boundary of the renderer: copy arguments into Rust data and
 //! release the GIL for native work.
 
+mod batch;
 mod gpu;
 mod scene;
 mod session;
@@ -14,7 +15,7 @@ use pyo3::types::{PyBool, PyBytes, PyInt, PyTuple};
 use crate::engine::Engine;
 use crate::{extract_float, native_error, PyNativeTextEngine};
 use gpu::Offscreen;
-use scene::{Entry, Fill, Fragment, Item, PaintState, Rect, Transform, Update};
+use scene::{Effect, Entry, Fragment, Item, PaintState, Rect, Shape, Transform, Update};
 use session::{catching, reserved, Failure, Session};
 
 /// The app-scoped image cache. It has no contents until images are supported.
@@ -249,8 +250,9 @@ fn kind(object: &Bound<'_, PyAny>) -> Wire<String> {
         })
 }
 
-fn fill(object: &Bound<'_, PyAny>) -> Wire<Fill> {
-    Ok(Fill {
+fn shape(object: &Bound<'_, PyAny>, effect: Effect) -> Wire<Shape> {
+    Ok(Shape {
+        effect,
         rect: rect(&field(object, "rect")?)?,
         radius: number(&field(object, "radius")?, "radius")?,
         color: numbers(&field(object, "color")?, ["r", "g", "b", "a"])?,
@@ -267,18 +269,30 @@ fn entry(object: &Bound<'_, PyAny>) -> Wire<Entry> {
     })
 }
 
-fn command(object: &Bound<'_, PyAny>) -> Wire<Fill> {
-    match kind(object)?.as_str() {
-        "fill" => fill(object),
-        other => Err(format!("unsupported display-list command {other:?}").into()),
-    }
+fn command(object: &Bound<'_, PyAny>) -> Wire<Shape> {
+    let effect = match kind(object)?.as_str() {
+        "fill" => Effect::Fill,
+        "uniform_border" => Effect::Border {
+            width: number(&field(object, "width")?, "width")?,
+        },
+        "drop_shadow" => {
+            let [x, y] = numbers(&field(object, "offset")?, ["x", "y"])?;
+            Effect::Shadow {
+                offset: (x, y),
+                blur: number(&field(object, "blur")?, "blur")?,
+            }
+        }
+        other => return Err(format!("unsupported display-list command {other:?}").into()),
+    };
+
+    shape(object, effect)
 }
 
 fn item(object: &Bound<'_, PyAny>) -> Wire<Item> {
     if kind(object)? == "scene_entry" {
         entry(object).map(Item::Entry)
     } else {
-        command(object).map(Item::Fill)
+        command(object).map(Item::Shape)
     }
 }
 
@@ -381,10 +395,10 @@ impl PyNativeRenderer {
             let list = display_list
                 .cast::<PyTuple>()
                 .map_err(|_| PyTypeError::new_err("display_list must be a tuple"))?;
-            let fills = copied(|| copy_each(list, command))?;
+            let shapes = copied(|| copy_each(list, command))?;
 
             let drawn = self.run(py, move |offscreen| {
-                offscreen.render(&fills.map_err(Failure::Render)?)
+                offscreen.render(&shapes.map_err(Failure::Render)?)
             })?;
 
             self.outcome(py, drawn)

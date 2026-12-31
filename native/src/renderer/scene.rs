@@ -88,20 +88,50 @@ impl PaintState {
     }
 }
 
+/// What is painted on a shape's rounded box.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fill {
+pub enum Effect {
+    Fill,
+    /// A band this wide inside the box, in local units.
+    Border {
+        width: f32,
+    },
+    /// The box moved by `offset`, fading over `blur` on both sides of its
+    /// outline. Both are in local units.
+    Shadow {
+        offset: (f32, f32),
+        blur: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub effect: Effect,
     pub rect: Rect,
-    /// Validated but not yet rasterized: corners are square.
+    /// Clamped to half the smaller side when drawn.
     pub radius: f32,
     /// Authored sRGB `[r, g, b, a]`.
     pub color: [f32; 4],
     pub state: PaintState,
 }
 
-impl Fill {
+impl Shape {
     pub fn validate(&self) -> Result<(), String> {
         self.rect.validate("rect")?;
         non_negative(self.radius, "radius")?;
+
+        match self.effect {
+            Effect::Fill => {}
+            Effect::Border { width } => {
+                if !(width.is_finite() && width > 0.0) {
+                    return Err("border width must be finite and positive".into());
+                }
+            }
+            Effect::Shadow { offset, blur } => {
+                finite(&[offset.0, offset.1], "shadow offset")?;
+                non_negative(blur, "blur")?;
+            }
+        }
 
         for channel in self.color {
             unit(channel, "color")?;
@@ -112,7 +142,40 @@ impl Fill {
         self.state
             .transform
             .map(&self.rect)
-            .validate_extent("transformed rect")
+            .validate_extent("transformed rect")?;
+
+        self.state
+            .transform
+            .map(&self.painted())
+            .validate_extent("transformed shadow")
+    }
+
+    /// The local box whose outline is drawn: the rect, moved for a shadow.
+    pub fn outline(&self) -> Rect {
+        match self.effect {
+            Effect::Shadow { offset, .. } => Rect {
+                x: self.rect.x + offset.0,
+                y: self.rect.y + offset.1,
+                ..self.rect
+            },
+            Effect::Fill | Effect::Border { .. } => self.rect,
+        }
+    }
+
+    /// The local box the effect covers: the outline, which a soft shadow
+    /// reaches `blur` past on every side.
+    pub fn painted(&self) -> Rect {
+        let outline = self.outline();
+        let Effect::Shadow { blur, .. } = self.effect else {
+            return outline;
+        };
+
+        Rect {
+            x: outline.x - blur,
+            y: outline.y - blur,
+            width: outline.width + 2.0 * blur,
+            height: outline.height + 2.0 * blur,
+        }
     }
 }
 
@@ -132,12 +195,12 @@ impl Entry {
     }
 
     /// Express a command from this entry's fragment in the parent frame.
-    fn place(&self, fill: Fill) -> Fill {
+    fn place(&self, shape: Shape) -> Shape {
         let (dx, dy) = self.offset;
         let outer = self.state.transform;
-        let inner = fill.state.transform;
+        let inner = shape.state.transform;
 
-        let clip = match fill.state.clip {
+        let clip = match shape.state.clip {
             None => self.state.clip,
             Some(clip) => {
                 let mapped = outer.map(&Rect {
@@ -152,15 +215,15 @@ impl Entry {
             }
         };
 
-        Fill {
+        Shape {
             rect: Rect {
-                x: fill.rect.x + dx,
-                y: fill.rect.y + dy,
-                ..fill.rect
+                x: shape.rect.x + dx,
+                y: shape.rect.y + dy,
+                ..shape.rect
             },
             state: PaintState {
                 clip,
-                opacity: self.state.opacity * fill.state.opacity,
+                opacity: self.state.opacity * shape.state.opacity,
                 transform: Transform {
                     scale_x: outer.scale_x * inner.scale_x,
                     scale_y: outer.scale_y * inner.scale_y,
@@ -170,14 +233,14 @@ impl Entry {
                         + outer.translate_y,
                 },
             },
-            ..fill
+            ..shape
         }
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Item {
-    Fill(Fill),
+    Shape(Shape),
     Entry(Entry),
 }
 
@@ -203,15 +266,15 @@ pub struct Cache {
 
 impl Cache {
     /// Validate `update` and return the cache it produces with that frame's
-    /// flattened fills.
-    pub fn prepare(&self, update: Update) -> Result<(Cache, Vec<Fill>), String> {
+    /// flattened shapes.
+    pub fn prepare(&self, update: Update) -> Result<(Cache, Vec<Shape>), String> {
         let next = self.updated(update.upserts, &update.drops)?;
 
         next.check_references(update.root.as_ref())?;
 
-        let fills = next.flatten(update.root)?;
+        let shapes = next.flatten(update.root)?;
 
-        Ok((next, fills))
+        Ok((next, shapes))
     }
 
     fn updated(&self, upserts: Vec<Fragment>, drops: &[u64]) -> Result<Cache, String> {
@@ -235,7 +298,7 @@ impl Cache {
 
             for item in &fragment.items {
                 match item {
-                    Item::Fill(fill) => fill.validate()?,
+                    Item::Shape(shape) => shape.validate()?,
                     Item::Entry(entry) => entry.validate()?,
                 }
             }
@@ -256,7 +319,7 @@ impl Cache {
         let children = self.fragments.values().flat_map(|items| {
             items.iter().filter_map(|item| match item {
                 Item::Entry(entry) => Some(entry),
-                Item::Fill(_) => None,
+                Item::Shape(_) => None,
             })
         });
         let mut referenced = HashSet::new();
@@ -277,8 +340,8 @@ impl Cache {
     }
 
     /// Walk the tree without recursion, so depth cannot overflow the stack.
-    fn flatten(&self, root: Option<Entry>) -> Result<Vec<Fill>, String> {
-        let mut fills = Vec::new();
+    fn flatten(&self, root: Option<Entry>) -> Result<Vec<Shape>, String> {
+        let mut shapes = Vec::new();
         // Entries already opened, each with the index of its enclosing one.
         let mut opened: Vec<(Entry, Option<usize>)> = Vec::new();
         let mut pending: Vec<(Item, Option<usize>)> = root
@@ -294,25 +357,25 @@ impl Cache {
                     let children = &self.fragments[&entry.fragment_id];
                     pending.extend(children.iter().rev().map(|child| (*child, index)));
                 }
-                Item::Fill(mut fill) => {
+                Item::Shape(mut shape) => {
                     while let Some(index) = enclosing {
                         let (entry, parent) = opened[index];
-                        fill = entry.place(fill);
+                        shape = entry.place(shape);
                         enclosing = parent;
                     }
 
                     // Composition can overflow values that were valid on their own.
-                    fill.validate()?;
+                    shape.validate()?;
 
-                    fills
+                    shapes
                         .try_reserve(1)
                         .map_err(|error| format!("out of memory: {error}"))?;
-                    fills.push(fill);
+                    shapes.push(shape);
                 }
             }
         }
 
-        Ok(fills)
+        Ok(shapes)
     }
 }
 
@@ -355,8 +418,9 @@ mod tests {
         },
     };
 
-    fn fill(x: f32) -> Fill {
-        Fill {
+    fn fill(x: f32) -> Shape {
+        Shape {
+            effect: Effect::Fill,
             rect: Rect {
                 x,
                 y: 0.0,
@@ -392,7 +456,7 @@ mod tests {
     fn base() -> Cache {
         let upserts = vec![
             fragment(1, vec![Item::Entry(entry(2))]),
-            fragment(2, vec![Item::Fill(fill(0.0))]),
+            fragment(2, vec![Item::Shape(fill(0.0))]),
         ];
         Cache::default()
             .prepare(update(upserts, vec![]))
@@ -411,11 +475,14 @@ mod tests {
             offset: (100.0, 20.0),
         };
         let items = vec![
-            Item::Fill(fill(0.0)),
+            Item::Shape(fill(0.0)),
             Item::Entry(half),
-            Item::Fill(fill(2.0)),
+            Item::Shape(fill(2.0)),
         ];
-        let upserts = vec![fragment(1, items), fragment(2, vec![Item::Fill(fill(1.0))])];
+        let upserts = vec![
+            fragment(1, items),
+            fragment(2, vec![Item::Shape(fill(1.0))]),
+        ];
 
         let (_, fills) = Cache::default()
             .prepare(update(upserts, vec![]))
@@ -440,7 +507,7 @@ mod tests {
             update(vec![fragment(3, vec![]), fragment(3, vec![])], vec![]),
             update(vec![fragment(2, vec![])], vec![2]),
             update(vec![fragment(2, vec![Item::Entry(entry(1))])], vec![]),
-            update(vec![fragment(2, vec![Item::Fill(fill(f32::NAN))])], vec![]),
+            update(vec![fragment(2, vec![Item::Shape(fill(f32::NAN))])], vec![]),
         ];
 
         for bad in invalid {
@@ -449,6 +516,65 @@ mod tests {
 
         let (_, fills) = cache.prepare(update(vec![], vec![])).expect("still valid");
         assert_eq!(fills, [fill(0.0)]);
+    }
+
+    #[test]
+    fn invalid_effect_values_are_rejected() {
+        let invalid = [
+            Effect::Border { width: 0.0 },
+            Effect::Border { width: f32::NAN },
+            Effect::Shadow {
+                offset: (0.0, 0.0),
+                blur: -1.0,
+            },
+            Effect::Shadow {
+                offset: (f32::INFINITY, 0.0),
+                blur: 0.0,
+            },
+            Effect::Shadow {
+                offset: (0.0, 0.0),
+                blur: f32::MAX,
+            },
+        ];
+
+        for effect in invalid {
+            let shape = Shape {
+                effect,
+                ..fill(0.0)
+            };
+
+            assert!(shape.validate().is_err(), "{effect:?}");
+        }
+    }
+
+    #[test]
+    fn entries_compose_shadow_state_but_keep_its_local_effect() {
+        let effect = Effect::Shadow {
+            offset: (3.0, 4.0),
+            blur: 2.0,
+        };
+        let outer = Entry {
+            fragment_id: 1,
+            state: PaintState {
+                clip: None,
+                opacity: 0.5,
+                transform: Transform {
+                    scale_x: 2.0,
+                    ..IDENTITY.transform
+                },
+            },
+            offset: (10.0, 0.0),
+        };
+
+        let placed = outer.place(Shape {
+            effect,
+            ..fill(1.0)
+        });
+
+        assert_eq!(placed.effect, effect);
+        assert_eq!(placed.rect.x, 11.0);
+        assert_eq!(placed.state.opacity, 0.5);
+        assert_eq!(placed.state.transform.map(&placed.rect).x, 22.0);
     }
 
     #[test]
@@ -462,7 +588,7 @@ mod tests {
         };
         let upserts = vec![fragment(
             1,
-            vec![Item::Fill(Fill {
+            vec![Item::Shape(Shape {
                 state: huge,
                 ..fill(0.0)
             })],

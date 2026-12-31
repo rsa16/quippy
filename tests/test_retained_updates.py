@@ -4,6 +4,7 @@ import pytest
 
 from quippy.geometry import Offset, Rect
 from quippy.rendering import (
+    DropShadow,
     Fill,
     Fragment,
     PaintState,
@@ -13,6 +14,7 @@ from quippy.rendering import (
     RenderOutcome,
     SceneEntry,
     SceneUpdate,
+    UniformBorder,
 )
 from quippy.style import Color
 from quippy.testing import RecordingRendererBackend
@@ -44,6 +46,28 @@ def test_composer_preserves_interleaved_order_and_composes_entry_state():
     assert commands == (
         _fill(0),
         Fill(Rect(101, 20, 10, 10), color=BLUE, opacity=0.5),
+        _fill(2),
+    )
+
+
+def test_composer_keeps_shape_kinds_in_tree_order_with_local_effect_values():
+    box = Rect(0, 0, 10, 10)
+    shadow = DropShadow(box, 2.0, Offset(1, 2), 3.0, BLUE)
+    border = UniformBorder(box, 2.0, 1.5, RED)
+    update = SceneUpdate(
+        SceneEntry(1),
+        upserts=(
+            Fragment(1, (shadow, SceneEntry(2, PaintState(opacity=0.5), Offset(4, 0)), _fill(2))),
+            Fragment(2, (border, shadow)),
+        ),
+    )
+
+    commands = ReferenceComposer().apply(update)
+
+    assert commands == (
+        shadow,
+        UniformBorder(Rect(4, 0, 10, 10), 2.0, 1.5, RED, opacity=0.5),
+        DropShadow(Rect(4, 0, 10, 10), 2.0, Offset(1, 2), 3.0, BLUE, opacity=0.5),
         _fill(2),
     )
 

@@ -16,7 +16,14 @@ import struct
 from typing import Any
 
 from .backend import RenderError
-from .display_list import Fragment, PaintState, SceneEntry, SceneUpdate
+from .display_list import (
+    DropShadow,
+    Fragment,
+    PaintState,
+    SceneEntry,
+    SceneUpdate,
+    UniformBorder,
+)
 
 _Fragments = dict[int, Fragment]
 
@@ -96,15 +103,38 @@ def _check_command(command: Any) -> None:
     if origin is not None:
         _check_point(origin.x, origin.y)
 
-    rect = getattr(command, "rect", None)
-    if rect is not None:
-        _check_rect(rect.x, rect.y, rect.width, rect.height)
+    if isinstance(command, UniformBorder) and _narrowed(command.width) <= 0.0:
+        raise RenderError("border width must stay positive in the native renderer")
+
+    for x, y, width, height in _painted_boxes(command):
+        _check_rect(x, y, width, height)
         _check_rect(
-            scale_x * rect.x + translate_x,
-            scale_y * rect.y + translate_y,
-            scale_x * rect.width,
-            scale_y * rect.height,
+            scale_x * x + translate_x,
+            scale_y * y + translate_y,
+            scale_x * width,
+            scale_y * height,
         )
+
+
+def _painted_boxes(command: Any) -> list[tuple[float, float, float, float]]:
+    """The command's local rect and, for a shadow, the box its blur reaches."""
+    rect = getattr(command, "rect", None)
+    if rect is None:
+        return []
+
+    boxes = [(rect.x, rect.y, rect.width, rect.height)]
+    if isinstance(command, DropShadow):
+        offset, blur = command.offset, command.blur
+        _check_point(offset.x, offset.y)
+        boxes.append(
+            (
+                rect.x + offset.x - blur,
+                rect.y + offset.y - blur,
+                rect.width + 2.0 * blur,
+                rect.height + 2.0 * blur,
+            )
+        )
+    return boxes
 
 
 def _check_entry(entry: SceneEntry) -> None:

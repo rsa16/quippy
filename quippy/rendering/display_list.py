@@ -266,6 +266,8 @@ class Fill:
 class UniformBorder:
     """A uniform inside border around a rounded rectangle."""
 
+    kind: ClassVar[str] = "uniform_border"
+
     rect: Rect
     radius: float = 0.0
     width: float = 1.0
@@ -322,6 +324,8 @@ class GlyphRun:
 @dataclass(frozen=True, slots=True)
 class DropShadow:
     """A soft drop shadow drawn behind a rounded rectangle."""
+
+    kind: ClassVar[str] = "drop_shadow"
 
     rect: Rect
     radius: float = 0.0

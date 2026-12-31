@@ -1,37 +1,18 @@
-//! Offscreen Vulkan target: clear, solid quads and RGBA8 readback.
+//! Offscreen Vulkan target: clear, instanced shapes and RGBA8 readback.
 
 use std::future::Future;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
-use super::scene::{Cache, Fill, Rect, Update};
+use super::batch::{instances, linear, Instance};
+use super::scene::{Cache, Shape, Update};
 use super::session::{reserved, Failure, Resource};
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-/// Position `[x, y]` and color `[r, g, b, a]` as `f32`.
-const VERTEX_BYTES: usize = 6 * size_of::<f32>();
-
 const UNAVAILABLE: &str = "no usable Vulkan adapter: Quippy needs the Vulkan loader (libvulkan1) \
     and a Vulkan driver ICD (a GPU driver, or lavapipe from mesa-vulkan-drivers); \
     there is no CPU or GL fallback";
-
-const SHADER: &str = "
-struct Vertex {
-    @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-};
-
-@vertex
-fn vs(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>) -> Vertex {
-    return Vertex(vec4<f32>(position, 0.0, 1.0), color);
-}
-
-@fragment
-fn fs(vertex: Vertex) -> @location(0) vec4<f32> {
-    return vertex.color;
-}
-";
 
 struct Target {
     texture: wgpu::Texture,
@@ -80,91 +61,33 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-fn linear(channel: f32) -> f32 {
-    if channel <= 0.04045 {
-        channel / 12.92
-    } else {
-        ((channel + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-/// Two triangles per visible fill, in normalized device coordinates with
-/// premultiplied linear color, as vertex buffer bytes.
-fn vertices(fills: &[Fill], scale: f32, width: f32, height: f32) -> Result<Vec<u8>, Failure> {
-    // Intersecting in logical pixels keeps every value that gets scaled bounded.
-    let viewport = Rect {
-        x: 0.0,
-        y: 0.0,
-        width: width / scale,
-        height: height / scale,
-    };
-    let mut bytes =
-        reserved(fills.len().saturating_mul(6 * VERTEX_BYTES)).map_err(Failure::Memory)?;
-
-    for fill in fills {
-        let mut rect = fill.state.transform.map(&fill.rect);
-
-        if let Some(clip) = fill.state.clip {
-            rect = rect.intersect(&clip);
-        }
-
-        let rect = rect.intersect(&viewport);
-
-        if !(rect.width > 0.0 && rect.height > 0.0) {
-            continue;
-        }
-
-        let left = rect.x * scale / width * 2.0 - 1.0;
-        let right = (rect.x + rect.width) * scale / width * 2.0 - 1.0;
-        let top = 1.0 - rect.y * scale / height * 2.0;
-        let bottom = 1.0 - (rect.y + rect.height) * scale / height * 2.0;
-        let [r, g, b, a] = fill.color;
-        let alpha = a * fill.state.opacity;
-        let color = [
-            linear(r) * alpha,
-            linear(g) * alpha,
-            linear(b) * alpha,
-            alpha,
-        ];
-
-        for [x, y] in [
-            [left, top],
-            [left, bottom],
-            [right, top],
-            [right, top],
-            [left, bottom],
-            [right, bottom],
-        ] {
-            for value in [x, y].into_iter().chain(color) {
-                bytes.extend(value.to_ne_bytes());
-            }
-        }
-    }
-
-    Ok(bytes)
-}
-
 fn create_pipeline(device: &wgpu::Device) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("quippy solid fill"),
-        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-    });
-    let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+    let shader = device.create_shader_module(wgpu::include_wgsl!("shape.wgsl"));
+    let attributes = wgpu::vertex_attr_array![
+        0 => Float32x4,
+        1 => Float32x4,
+        2 => Float32x2,
+        3 => Float32x4,
+        4 => Float32x3,
+    ];
 
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("quippy solid fill"),
+        label: Some("quippy shapes"),
         layout: None,
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: VERTEX_BYTES as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
+                array_stride: Instance::BYTES as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &attributes,
             })],
         },
-        primitive: Default::default(),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
         depth_stencil: None,
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
@@ -269,46 +192,51 @@ impl Offscreen {
         Ok((offscreen, summary))
     }
 
-    /// Draw `fills`. Returns false when there is no area to draw into.
-    pub fn render(&mut self, fills: &[Fill]) -> Result<bool, Failure> {
-        for fill in fills {
-            fill.validate().map_err(Failure::Render)?;
+    /// Draw `shapes`. Returns false when there is no area to draw into.
+    pub fn render(&mut self, shapes: &[Shape]) -> Result<bool, Failure> {
+        for shape in shapes {
+            shape.validate().map_err(Failure::Render)?;
         }
 
-        let vertices = self.encode(fills)?;
+        let instances = self.encode(shapes)?;
 
-        Ok(self.draw(&vertices))
+        Ok(self.draw(&instances))
     }
 
     /// Apply one retained transaction, then draw the frame it describes.
     pub fn update(&mut self, update: Update) -> Result<bool, Failure> {
-        let (cache, fills) = self.cache.prepare(update).map_err(Failure::Render)?;
-        let vertices = self.encode(&fills)?;
+        let (cache, shapes) = self.cache.prepare(update).map_err(Failure::Render)?;
+        let instances = self.encode(&shapes)?;
 
         self.cache = cache;
-        Ok(self.draw(&vertices))
+        Ok(self.draw(&instances))
     }
 
-    fn encode(&self, fills: &[Fill]) -> Result<Vec<u8>, Failure> {
+    fn encode(&self, shapes: &[Shape]) -> Result<Vec<u8>, Failure> {
         match &self.target {
-            Some(target) => vertices(fills, self.scale, target.width as f32, target.height as f32),
+            Some(target) => instances(
+                shapes,
+                self.scale,
+                target.width as f32,
+                target.height as f32,
+            ),
             None => Ok(Vec::new()),
         }
     }
 
-    fn draw(&mut self, vertices: &[u8]) -> bool {
+    fn draw(&mut self, instances: &[u8]) -> bool {
         let Some(target) = &self.target else {
             return false;
         };
 
-        let buffer = (!vertices.is_empty()).then(|| {
+        let buffer = (!instances.is_empty()).then(|| {
             let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("quippy vertices"),
-                size: vertices.len() as u64,
+                label: Some("quippy instances"),
+                size: instances.len() as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            self.queue.write_buffer(&buffer, 0, vertices);
+            self.queue.write_buffer(&buffer, 0, instances);
             buffer
         });
 
@@ -335,7 +263,7 @@ impl Offscreen {
             if let Some(buffer) = &buffer {
                 pass.set_pipeline(&self.pipeline);
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..(vertices.len() / VERTEX_BYTES) as u32, 0..1);
+                pass.draw(0..4, 0..(instances.len() / Instance::BYTES) as u32);
             }
         }
 
